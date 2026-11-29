@@ -5,33 +5,33 @@
  * Departments of Neurology and Psychiatry
  * Jena University Hospital
  * ______________________________________________________________________
- * $Id$ 
+ * $Id$
  *
  *
- * This code is a modified version of ornlm.c 
+ * This code is a modified version of ornlm.c
  * from Pierrick Coupe and Jose V. Manon
- * 
+ *
  * Original authors :
- * Pierrick Coupe - pierrick.coupe@gmail.com                               
- * Jose V. Manjon - jmanjon@fis.upv.es                                     
- * Brain Imaging Center, Montreal Neurological Institute.                  
- * Mc Gill University                                                      
- *                                                                         
- * Copyright (C) 2008 Pierrick Coupe and Jose V. Manjon                    
+ * Pierrick Coupe - pierrick.coupe@gmail.com
+ * Jose V. Manjon - jmanjon@fis.upv.es
+ * Brain Imaging Center, Montreal Neurological Institute.
+ * Mc Gill University
+ *
+ * Copyright (C) 2008 Pierrick Coupe and Jose V. Manjon
  *
  *
- *                          Details on ONLM filter                        
+ *                          Details on ONLM filter
  ***************************************************************************
  *  The ONLM filter is described in:                                       *
  *                                                                         *
  *  P. Coupe, P. Yger, S. Prima, P. Hellier, C. Kervrann, C. Barillot.     *
  *  An Optimized Blockwise Non Local Means Denoising Filter for 3D Magnetic*
- *  Resonance Images. IEEE Transactions on Medical Imaging, 27(4):425-441, * 
+ *  Resonance Images. IEEE Transactions on Medical Imaging, 27(4):425-441, *
  *  April 2008                                                             *
  ***************************************************************************
  *
  *
- *                      Details on Rician adaptation                      
+ *                      Details on Rician adaptation
  ***************************************************************************
  *  The adaptation to Rician noise is described in:                        *
  *                                                                         *
@@ -41,368 +41,363 @@
  *  International Conference on Medical Image Computing and                *
  *  Computer-Assisted Intervention, MICCAI'2008,                           *
  *  Pages 171-179, New York, USA, September 2008                           *
- ***************************************************************************/
+ ***************************************************************************
+ *
+ * Changes to the original:
+ *  - weights relative to the best patch, w = exp(-(d - dmin)/h^2), with
+ *    double accumulation (no float underflow at small h; the common factor
+ *    cancels)
+ *  - Rician estimate A^2 = min(m2 - 2 sigma^2, m1^2 - sigma^2) with the
+ *    weighted mean m1 and mean of squares m2, floor 0.01*m2 (no RMS bias
+ *    where different intensities are averaged, no new zeros); sigma is an
+ *    optional scalar or map, otherwise sigma = h
+ *  - blocks without similar patch keep the (signed) input
+ *  - threads over block slices: slices of one phase (r % (f+1)) never write
+ *    the same voxel, so the result does not depend on the number of threads
+ *  - fast path for patches inside the volume; the estimate is accumulated in
+ *    the output and divided by the block count of the voxel
+ */
 
 #include "cat_glibc_compat.h"
-#include "math.h"
+#include <math.h>
 #include <stdlib.h>
 
-/* Function which compute the weighted average for one block */
-void Average_block(float *ima, int x, int y, int z, int neighborhoodsize, float *average, float weight, const int* vol_size)
+#if defined(_WIN32) || defined(_WIN64)
+#include <windows.h>
+#include <process.h>
+#else
+#include <pthread.h>
+#endif
+
+#define ORNLM_NTHREADS 8
+
+typedef struct {
+  const float *ima, *means, *variances, *sig;
+  float *fima;
+  const int *dims, *off;
+  int v, f, nsig, Ndims, phase, nphase, tid, nthreads;
+  float h;
+  double hh;
+} ornlm_arg;
+
+/* patch of (x,y,z) completely inside the volume (x - dims[1], y - dims[0]) */
+static int inside(int x, int y, int z, int f, const int *d)
 {
-int x_pos, y_pos, z_pos;
-int is_outside;
-
-int a, b, c;
-
-int count = 0;
-
-	for (c = 0; c<(2*neighborhoodsize+1); c++)
-	{
-		for (b = 0; b<(2*neighborhoodsize+1); b++)
-		{
-			for (a = 0; a<(2*neighborhoodsize+1); a++)
-			{
-	
-				is_outside = 0;
-				x_pos = x+a-neighborhoodsize;
-				y_pos = y+b-neighborhoodsize;
-				z_pos = z+c-neighborhoodsize;
-	
-				if ((z_pos < 0) || (z_pos > vol_size[2]-1)) is_outside = 1;
-				if ((y_pos < 0) || (y_pos > vol_size[0]-1)) is_outside = 1;
-				if ((x_pos < 0) || (x_pos > vol_size[1]-1)) is_outside = 1;
-		
-				if (is_outside)
-					average[count] += ima[z*(vol_size[0]*vol_size[1])+(x*vol_size[0])+y]*ima[z*(vol_size[0]*vol_size[1])+(x*vol_size[0])+y]*weight;
-				else	
-					average[count] += ima[z_pos*(vol_size[0]*vol_size[1])+(x_pos*vol_size[0])+y_pos]*ima[z_pos*(vol_size[0]*vol_size[1])+(x_pos*vol_size[0])+y_pos]*weight;
-				
-				count++;
-			}
-		}
-	}
+  return x-f>=0 && x+f<d[1] && y-f>=0 && y+f<d[0] && z-f>=0 && z+f<d[2];
 }
 
-/* Function which computes the value assigned to each voxel */
-void Value_block(float *Estimate, unsigned char *Label, int x, int y, int z, int neighborhoodsize, float *average, float global_sum, const int* vol_size, float hh)
+/* mean squared distance of two patches, mirrored at the volume border */
+static float distance_border(const float* ima, int x, int y, int z, int nx, int ny, int nz, int f, int sx, int sy, int sz)
 {
-int x_pos, y_pos, z_pos;
-int is_outside;
-float value = 0.0;
-float denoised_value =0.0;
-unsigned char label = 0;
-int count=0 ;
-int a, b, c;
+  float distancetotal = 0, acu = 0, df;
+  int i, j, k, ni1, nj1, ni2, nj2, nk1, nk2;
 
-	for (c = 0; c<(2*neighborhoodsize+1); c++)
-	{
-		for (b = 0; b<(2*neighborhoodsize+1); b++)
-		{
-			for (a = 0; a<(2*neighborhoodsize+1); a++)
-			{
-	
-	
-				is_outside = 0;
-				x_pos = x+a-neighborhoodsize;
-				y_pos = y+b-neighborhoodsize;
-				z_pos = z+c-neighborhoodsize;
-	
-				if ((z_pos < 0) || (z_pos > vol_size[2]-1)) is_outside = 1;
-				if ((y_pos < 0) || (y_pos > vol_size[0]-1)) is_outside = 1;
-				if ((x_pos < 0) || (x_pos > vol_size[1]-1)) is_outside = 1;
-				if (!is_outside)
-				{
-		
-
-					value = Estimate[z_pos*(vol_size[0]*vol_size[1])+(x_pos*vol_size[0])+y_pos];
-					denoised_value  = (average[count]/global_sum) - hh;
-					if (denoised_value > 0)
-						denoised_value = sqrt(denoised_value);
-					else denoised_value = 0.0;
-					
-					value += denoised_value;
-					
-					label = Label[(y_pos + x_pos*vol_size[0] + z_pos *vol_size[0] * vol_size[1])];
-					Estimate[z_pos*(vol_size[0]*vol_size[1])+(x_pos*vol_size[0])+y_pos] = value;
-					Label[(y_pos + x_pos*vol_size[0] + z_pos *vol_size[0] * vol_size[1])] = label + 1;
-		
-				}
-				count++;
-			}
-		}
-	}
+  for(k=-f; k<=f; k++) for(i=-f; i<=f; i++) for(j=-f; j<=f; j++)
+  {
+    ni1=x+i; nj1=y+j; nk1=z+k; ni2=nx+i; nj2=ny+j; nk2=nz+k;
+    if(ni1<0) ni1=-ni1;
+    if(nj1<0) nj1=-nj1;
+    if(nk1<0) nk1=-nk1;
+    if(ni2<0) ni2=-ni2;
+    if(nj2<0) nj2=-nj2;
+    if(nk2<0) nk2=-nk2;
+    if(ni1>=sx) ni1=2*sx-ni1-1;
+    if(nj1>=sy) nj1=2*sy-nj1-1;
+    if(nk1>=sz) nk1=2*sz-nk1-1;
+    if(ni2>=sx) ni2=2*sx-ni2-1;
+    if(nj2>=sy) nj2=2*sy-nj2-1;
+    if(nk2>=sz) nk2=2*sz-nk2-1;
+    df = ima[nk1*(sx*sy)+(ni1*sy)+nj1] - ima[nk2*(sx*sy)+(ni2*sy)+nj2];
+    distancetotal += df*df;
+    acu += 1;
+  }
+  return distancetotal/acu;
 }
 
-
-float distance(float* ima, int x, int y, int z, int nx, int ny, int nz, int f, int sx, int sy, int sz)
+/* mean squared distance of two inner patches (same order as above) */
+static float distance_inside(const float* ima, int c1, int c2, const int *off, int n)
 {
-
-float d, acu, distancetotal;
-int i, j, k, ni1, nj1, ni2, nj2, nk1, nk2;
-
-acu=0;
-distancetotal=0;
-	
-for(k=-f; k<=f; k++)
-{
-	for(i=-f; i<=f; i++)
-	{
-		for(j=-f; j<=f; j++)
-		{
-			ni1=x+i;
-			nj1=y+j;
-			nk1=z+k;
-			ni2=nx+i;
-			nj2=ny+j;
-			nk2=nz+k;
-			
-			if(ni1<0) ni1=-ni1;
-			if(nj1<0) nj1=-nj1;
-			if(ni2<0) ni2=-ni2;
-			if(nj2<0) nj2=-nj2;
-			if(nk1<0) nk1=-nk1;
-			if(nk2<0) nk2=-nk2;
-			
-			if(ni1>=sx) ni1=2*sx-ni1-1;
-			if(nj1>=sy) nj1=2*sy-nj1-1;
-			if(nk1>=sz) nk1=2*sz-nk1-1;
-			if(ni2>=sx) ni2=2*sx-ni2-1;
-			if(nj2>=sy) nj2=2*sy-nj2-1;
-			if(nk2>=sz) nk2=2*sz-nk2-1;
-			
-			distancetotal += ((ima[nk1*(sx*sy)+(ni1*sy)+nj1]-ima[nk2*(sx*sy)+(ni2*sy)+nj2])*(ima[nk1*(sx*sy)+(ni1*sy)+nj1]-ima[nk2*(sx*sy)+(ni2*sy)+nj2]));
-			acu += 1;
-		}
-	}
+  float distancetotal = 0, df;
+  int t;
+  for (t=0; t<n; t++) { df = ima[c1+off[t]] - ima[c2+off[t]]; distancetotal += df*df; }
+  return distancetotal/(float)n;
 }
 
-d=distancetotal/acu;
-
-return d;
-
-}
-
-void ornlm(float* ima, float* fima, int v, int f, float h, const int* dims)
+/* weighted sums of the values (a1) and squared values (a2) of a patch;
+   outside voxels use the patch center */
+static void average_block(const float *ima, int x, int y, int z, int f, double *a1, double *a2, double w, const int* d, const int *off, int n)
 {
+  int a, b, c, xp, yp, zp, cnt, ci;
+  double val;
 
-float *means, *variances, *Estimate, *average;
-unsigned char *Label;
-float w, totalweight, wmax, d, mean, var, t1, t2, hh;
+  if (inside(x,y,z,f,d)) {
+    ci = z*d[0]*d[1] + x*d[0] + y;
+    for (cnt=0; cnt<n; cnt++) { val = (double)ima[ci+off[cnt]]; a1[cnt] += val*w; a2[cnt] += val*val*w; }
+    return;
+  }
+  cnt = 0;
+  for (c=-f; c<=f; c++) for (a=-f; a<=f; a++) for (b=-f; b<=f; b++) {
+    xp = x+a; yp = y+b; zp = z+c;
+    if (zp<0 || zp>d[2]-1 || yp<0 || yp>d[0]-1 || xp<0 || xp>d[1]-1)
+      val = (double)ima[z*(d[0]*d[1])+(x*d[0])+y];
+    else
+      val = (double)ima[zp*(d[0]*d[1])+(xp*d[0])+yp];
+    a1[cnt] += val*w; a2[cnt] += val*val*w; cnt++;
+  }
+}
 
-int Ndims, vol;
-int i, j, k, ii, jj, kk, ni, nj, nk, indice;
-
-float epsilon = 0.00001f;
-float mu1 = 0.9f;
-float var1 = 0.5f;
-int init = 0;
-int ndim = 3;
-unsigned char label = 0;
-float estimate = 0.0f;
-
-hh = 2*h*h;
-Ndims = (int)floor(pow((2.0*f+1.0),ndim));
-vol = dims[0]*dims[1]*dims[2];
-
-average = (float*)malloc(Ndims*sizeof(float));
-means = (float*)malloc(vol*sizeof(float));
-variances = (float*)malloc(vol*sizeof(float));
-Estimate = (float*)malloc(vol*sizeof(float));
-Label = (unsigned char*)malloc(vol*sizeof(unsigned char));
-
-for (i = 0; i < dims[2] *dims[1] * dims[0]; i++)
+/* Rician corrected estimate; hh = 2 sigma^2, hh = 0 gives the signed mean */
+static float rician_value(double s1, double s2, double gs, double hh)
 {
-	Estimate[i] = 0.0;
-	Label[i] = 0;
-	fima[i] = 0.0;
+  double m1 = s1/gs, m2 = s2/gs, a2;
+
+  if (hh <= 0.0) return (float)m1;
+  a2 = m2 - hh;
+  if (m1*m1 - 0.5*hh < a2) a2 = m1*m1 - 0.5*hh;
+  if (a2 < 0.01*m2) a2 = 0.01*m2;
+  return (a2 > 0) ? (float)sqrt(a2) : 0.0f;
 }
 
-for(k=0; k<dims[2]; k++)
+/* add the block estimate to the voxels of the block inside the volume */
+static void value_block(float *E, int x, int y, int z, int f, const double *a1, const double *a2, double gs, const int* d, const int *off, int n, double hh)
 {
-	for(i=0; i<dims[1]; i++)
-	{
-		for(j=0; j<dims[0]; j++)
-		{
-			mean=0;
-			indice=0;
-			for(ii=-1; ii<=1; ii++)
-			{
-				for(jj=-1; jj<=1; jj++)
-				{
-					for(kk=-1; kk<=1; kk++)
-					{
-						ni=i+ii;
-						nj=j+jj; 		   		  
-						nk=k+kk;
-						
-						if(ni<0) ni=-ni;
-						if(nj<0) nj=-nj;
-						if(nk<0) nk=-nk;
-						if(ni>=dims[1]) ni=2*dims[1]-ni-1;
-						if(nj>=dims[0]) nj=2*dims[0]-nj-1;
-						if(nk>=dims[2]) nk=2*dims[2]-nk-1;
-														
-						mean += ima[nk*(dims[0]*dims[1])+(ni*dims[0])+nj];
-						indice += 1;                
-					
-					}
-				}
-			}
-			mean=mean/(float)indice;
-			means[k*(dims[0]*dims[1])+(i*dims[0])+j]=mean;
-		}
-	}
+  int a, b, c, xp, yp, zp, cnt, ci;
+
+  if (inside(x,y,z,f,d)) {
+    ci = z*d[0]*d[1] + x*d[0] + y;
+    for (cnt=0; cnt<n; cnt++) E[ci+off[cnt]] += rician_value(a1[cnt],a2[cnt],gs,hh);
+    return;
+  }
+  cnt = 0;
+  for (c=-f; c<=f; c++) for (a=-f; a<=f; a++) for (b=-f; b<=f; b++) {
+    xp = x+a; yp = y+b; zp = z+c;
+    if (!(zp<0 || zp>d[2]-1 || yp<0 || yp>d[0]-1 || xp<0 || xp>d[1]-1))
+      E[zp*(d[0]*d[1])+(xp*d[0])+yp] += rician_value(a1[cnt],a2[cnt],gs,hh);
+    cnt++;
+  }
 }
 
-for(k=0; k<dims[2]; k++)
+/* number of block centers (even index) within +-f of x in [0,n) */
+static int nblocks(int x, int f, int n)
 {
-	for(i=0; i<dims[1]; i++)
-	{
-		for(j=0; j<dims[0]; j++)
-		{
-			var=0;
-			indice=0;
-			for(ii=-1; ii<=1; ii++)
-			{
-				for(jj=-1; jj<=1; jj++)
-				{
-					for(kk=-1; kk<=1; kk++)
-					{
-						ni=i+ii;
-						nj=j+jj; 		   		  
-						nk=k+kk; 		   		  
-							if(ni>=0 && nj>=0 && nk>0 && ni<dims[1] && nj<dims[0] && nk<dims[2])
-							{
-							var += (ima[nk*(dims[0]*dims[1])+(ni*dims[0])+nj]-means[k*(dims[0]*dims[1])+(i*dims[0])+j])*(ima[nk*(dims[0]*dims[1])+(ni*dims[0])+nj]-means[k*(dims[0]*dims[1])+(i*dims[0])+j]);
-							indice += 1;
-							}
-					}
-				}
-			}
-			var /= (float)(indice-1);
-			variances[k*(dims[0]*dims[1])+(i*dims[0])+j]=var;
-		}
-	}
+  int lo = x-f, hi = x+f;
+  if (lo<0) lo = 0;
+  if (hi>n-1) hi = n-1;
+  lo += lo & 1; hi -= hi & 1;
+  return (hi>=lo) ? (hi-lo)/2 + 1 : 0;
 }
 
-/*filter*/
-
-for(k=0; k<dims[2]; k+=2)
+/* filter all blocks of slice k */
+static void process_slice(const ornlm_arg *A, int k, double *a1, double *a2, int *cni, int *cnj, int *cnk, float *cd)
 {
-	for(i=0; i<dims[1]; i+=2)
-	{
-		for(j=0; j<dims[0]; j+=2)
-		{
-			for (init=0 ; init < Ndims; init++)
-				average[init]=0.0;
+  const float *ima = A->ima, *means = A->means, *variances = A->variances;
+  const int *d = A->dims, *off = A->off;
+  const int sxy = d[0]*d[1], v = A->v, f = A->f, n = A->Ndims;
+  const float epsilon = 0.00001f, mu1 = 0.9f, var1 = 0.5f;
+  const double h2 = (double)A->h*(double)A->h;
+  int i, j, ii, jj, kk, ni, nj, nk, nc, ci, c0, cin, t;
+  float d0, dmin, t1, t2;
+  double w, totalweight, wmax, hb;
 
-			totalweight=0.0;
+  for (i=0; i<d[1]; i+=2) for (j=0; j<d[0]; j+=2)
+  {
+    c0 = k*sxy + i*d[0] + j;
+    for (t=0; t<n; t++) { a1[t] = 0.0; a2[t] = 0.0; }
+    totalweight = 0.0;
+    hb = (A->sig != NULL && A->nsig > 1) ? 2.0*(double)A->sig[c0]*(double)A->sig[c0] : A->hh;
 
-			if ((means[k*(dims[0]*dims[1])+(i*dims[0])+j])>epsilon && (variances[k*(dims[0]*dims[1])+(i*dims[0])+j]>epsilon))
-			{
-				wmax=0.0;
-				
-				for(kk=-v; kk<=v; kk++)
-				{
-					for(ii=-v; ii<=v; ii++)
-					{
-						for(jj=-v; jj<=v; jj++)
-						{
-							ni=i+ii;
-							nj=j+jj;
-							nk=k+kk;
+    if (means[c0]>epsilon && variances[c0]>epsilon)
+    {
+      /* pass 1: preselected candidates and their patch distances */
+      nc = 0; dmin = -1.0f; cin = inside(i,j,k,f,d);
+      for(kk=-v; kk<=v; kk++) for(ii=-v; ii<=v; ii++) for(jj=-v; jj<=v; jj++)
+      {
+        ni=i+ii; nj=j+jj; nk=k+kk;
+        if(ii==0 && jj==0 && kk==0) continue;
+        if(ni>=0 && nj>=0 && nk>=0 && ni<d[1] && nj<d[0] && nk<d[2])
+        {
+          ci = nk*sxy + ni*d[0] + nj;
+          if (means[ci]>epsilon && variances[ci]>epsilon)
+          {
+            t1 = means[c0]/means[ci];
+            t2 = variances[c0]/variances[ci];
+            if(t1>mu1 && t1<(1/mu1) && t2>var1 && t2<(1/var1))
+            {
+              if (cin && inside(ni,nj,nk,f,d)) d0 = distance_inside(ima, c0, ci, off, n);
+              else d0 = distance_border(ima, i, j, k, ni, nj, nk, f, d[1], d[0], d[2]);
+              cni[nc] = ni; cnj[nc] = nj; cnk[nc] = nk; cd[nc] = d0; nc++;
+              if (dmin<0 || d0<dmin) dmin = d0;
+            }
+          }
+        }
+      }
 
-							if(ii==0 && jj==0 && kk==0) continue;
-				
-							if(ni>=0 && nj>=0 && nk>=0 && ni<dims[1] && nj<dims[0] && nk<dims[2])
-							{
-									
-								if ((means[nk*(dims[0]*dims[1])+(ni*dims[0])+nj])> epsilon && (variances[nk*(dims[0]*dims[1])+(ni*dims[0])+nj]>epsilon))
-								{
-				
-									t1 = (means[k*(dims[0]*dims[1])+(i*dims[0])+j])/(means[nk*(dims[0]*dims[1])+(ni*dims[0])+nj]);  
-									t2 = (variances[k*(dims[0]*dims[1])+(i*dims[0])+j])/(variances[nk*(dims[0]*dims[1])+(ni*dims[0])+nj]);
-	
-									if(t1>mu1 && t1<(1/mu1) && t2>var1 && t2<(1/var1))
-									{                 
-										
-										d=distance(ima, i, j, k, ni, nj, nk, f, dims[1], dims[0], dims[2]);
-	
-										w = exp(-d/(h*h));
-	
-										if(w>wmax) wmax = w;
-										
-										Average_block(ima, ni, nj, nk, f, average, w, dims);
-										
-										/*average = average + w*ima[nk*(dims[0]*dims[1])+(ni*dims[0])+nj]; */
-										totalweight += w;
-									}
-								}
-							}
-						}
-					}
-				}
-				
-				if(wmax==0.0) wmax=1.0;
-		
-				/*average = average + wmax*ima[k*(dims[0]*dims[1])+(i*dims[0])+j]; */
-				Average_block(ima, i, j, k, f, average, wmax, dims);
-					
-				totalweight += wmax;
-	
-				/*fima[k*(dims[0]*dims[1])+(i*dims[0])+j] = average / totalweight; */ 
-					 
-				if(totalweight != 0.0)
-				Value_block(Estimate, Label, i, j, k, f, average, totalweight, dims, hh);
-		
-			}
-		
-				else
-				{
-					wmax=1.0;
-					Average_block(ima, i, j, k, f, average, wmax, dims);
-					totalweight = totalweight + wmax;
-					Value_block(Estimate, Label, i, j, k, f, average, totalweight, dims, hh);
-				}
-			
-		}
-	} 
+      /* pass 2: weights relative to the best patch */
+      wmax = 0.0;
+      for (ci=0; ci<nc; ci++)
+      {
+        w = exp(-((double)cd[ci] - (double)dmin)/h2);
+        if (w>wmax) wmax = w;
+        average_block(ima, cni[ci], cnj[ci], cnk[ci], f, a1, a2, w, d, off, n);
+        totalweight += w;
+      }
+      if (wmax==0.0) wmax = 1.0;
+
+      /* the block itself with the maximum weight */
+      average_block(ima, i, j, k, f, a1, a2, wmax, d, off, n);
+      totalweight += wmax;
+      value_block(A->fima, i, j, k, f, a1, a2, totalweight, d, off, n, (nc>0) ? hb : 0.0);
+    }
+    else
+    {
+      /* flat block: keep the input */
+      average_block(ima, i, j, k, f, a1, a2, 1.0, d, off, n);
+      value_block(A->fima, i, j, k, f, a1, a2, 1.0, d, off, n, 0.0);
+    }
+  }
 }
 
-
-/* Aggregation of the estimators (i.e. means computation) */
-for (k = 0; k < dims[2]; k++ )
+/* thread: block slices of one phase, interleaved over the threads */
+#if defined(_WIN32) || defined(_WIN64)
+static unsigned __stdcall worker(void *p)
+#else
+static void *worker(void *p)
+#endif
 {
-	for (i = 0; i < dims[1]; i++ )
-	{
-		for (j = 0; j < dims[0]; j++ )
-		{
-			label = Label[k*(dims[0]*dims[1])+(i*dims[0])+j];
-			if (label == 0)
-			{
-				fima[k*(dims[0]*dims[1])+(i*dims[1])+j] = ima[k*(dims[0]*dims[1])+(i*dims[0])+j];
-	
-			}
-			else
-			{
-				estimate = Estimate[k*(dims[0]*dims[1])+(i*dims[0])+j];
-				estimate /= (float)label;
-				fima[k*(dims[0]*dims[1])+(i*dims[0])+j] = estimate;
-	
-			}
-		}
-	}
-}
- 
+  const ornlm_arg *A = (const ornlm_arg*)p;
+  int nc = (2*A->v+1)*(2*A->v+1)*(2*A->v+1), r, nr = (A->dims[2]+1)/2, q = 0;
+  double *a1 = (double*)malloc(A->Ndims*sizeof(double));
+  double *a2 = (double*)malloc(A->Ndims*sizeof(double));
+  int *cni = (int*)malloc(nc*sizeof(int)), *cnj = (int*)malloc(nc*sizeof(int)), *cnk = (int*)malloc(nc*sizeof(int));
+  float *cd = (float*)malloc(nc*sizeof(float));
 
-free(average);
-free(means);
-free(variances);
-free(Estimate);
-free(Label);
+  for (r=A->phase; r<nr; r+=A->nphase, q++)
+    if (q % A->nthreads == A->tid) process_slice(A, 2*r, a1, a2, cni, cnj, cnk, cd);
 
-return;
-
+  free(a1); free(a2); free(cni); free(cnj); free(cnk); free(cd);
+  return 0;
 }
 
+void ornlm(float* ima, float* fima, int v, int f, float h, const float* sig, int nsig, const int* dims)
+{
+  float *means, *variances, mean, var, m, df;
+  int *off, Ndims, vol, sxy, i, j, k, ii, jj, kk, ni, nj, nk, indice, t, p, nthreads, nphase, cnt, ck, cki, c, id;
+  int *started;
+  double hh;
+  ornlm_arg *A;
+#if defined(_WIN32) || defined(_WIN64)
+  HANDLE *th;
+#else
+  pthread_t *th;
+#endif
+
+  vol = dims[0]*dims[1]*dims[2];
+  sxy = dims[0]*dims[1];
+
+  /* no filtering without smoothing parameter */
+  if (!(h > 0)) {
+    for (i=0; i<vol; i++) fima[i] = ima[i];
+    return;
+  }
+
+  /* Rician term 2 sigma^2 (sig map: per block) */
+  if (sig == NULL) hh = 2.0*(double)h*(double)h;
+  else if (nsig == 1) hh = 2.0*(double)sig[0]*(double)sig[0];
+  else hh = 0;
+  Ndims = (2*f+1)*(2*f+1)*(2*f+1);
+
+  /* patch offsets (order z, x, y) */
+  off = (int*)malloc(Ndims*sizeof(int));
+  cnt = 0;
+  for (kk=-f; kk<=f; kk++) for (ii=-f; ii<=f; ii++) for (jj=-f; jj<=f; jj++)
+    off[cnt++] = kk*sxy + ii*dims[0] + jj;
+
+  means = (float*)malloc(vol*sizeof(float));
+  variances = (float*)malloc(vol*sizeof(float));
+  for (i=0; i<vol; i++) fima[i] = 0.0f;
+
+  /* local 3x3x3 mean (mirrored border) and variance */
+  for(k=0; k<dims[2]; k++) for(i=0; i<dims[1]; i++) for(j=0; j<dims[0]; j++)
+  {
+    mean = 0; indice = 0;
+    for(ii=-1; ii<=1; ii++) for(jj=-1; jj<=1; jj++) for(kk=-1; kk<=1; kk++)
+    {
+      ni=i+ii; nj=j+jj; nk=k+kk;
+      if(ni<0) ni=-ni;
+      if(nj<0) nj=-nj;
+      if(nk<0) nk=-nk;
+      if(ni>=dims[1]) ni=2*dims[1]-ni-1;
+      if(nj>=dims[0]) nj=2*dims[0]-nj-1;
+      if(nk>=dims[2]) nk=2*dims[2]-nk-1;
+      mean += ima[nk*sxy+(ni*dims[0])+nj]; indice++;
+    }
+    means[k*sxy+(i*dims[0])+j] = mean/(float)indice;
+  }
+  for(k=0; k<dims[2]; k++) for(i=0; i<dims[1]; i++) for(j=0; j<dims[0]; j++)
+  {
+    m = means[k*sxy+(i*dims[0])+j];
+    var = 0; indice = 0;
+    for(ii=-1; ii<=1; ii++) for(jj=-1; jj<=1; jj++) for(kk=-1; kk<=1; kk++)
+    {
+      ni=i+ii; nj=j+jj; nk=k+kk;
+      if(ni>=0 && nj>=0 && nk>=0 && ni<dims[1] && nj<dims[0] && nk<dims[2])
+      { df = ima[nk*sxy+(ni*dims[0])+nj] - m; var += df*df; indice++; }
+    }
+    variances[k*sxy+(i*dims[0])+j] = (indice>1) ? var/(float)(indice-1) : 0.0f;
+  }
+
+  /* filter: f+1 phases of independent block slices */
+  nphase   = f+1;
+  nthreads = ORNLM_NTHREADS;
+  A        = (ornlm_arg*)calloc(nthreads,sizeof(ornlm_arg));
+  started  = (int*)calloc(nthreads,sizeof(int));
+#if defined(_WIN32) || defined(_WIN64)
+  th = (HANDLE*)calloc(nthreads,sizeof(HANDLE));
+#else
+  th = (pthread_t*)calloc(nthreads,sizeof(pthread_t));
+#endif
+  for (p=0; p<nphase; p++)
+  {
+    for (t=0; t<nthreads; t++)
+    {
+      A[t].ima = ima; A[t].means = means; A[t].variances = variances; A[t].sig = sig;
+      A[t].fima = fima; A[t].dims = dims; A[t].off = off; A[t].v = v; A[t].f = f;
+      A[t].nsig = nsig; A[t].Ndims = Ndims; A[t].phase = p; A[t].nphase = nphase;
+      A[t].tid = t; A[t].nthreads = nthreads; A[t].h = h; A[t].hh = hh;
+#if defined(_WIN32) || defined(_WIN64)
+      th[t] = (HANDLE)_beginthreadex(NULL, 0, &worker, &A[t], 0, NULL);
+      started[t] = (th[t] != 0);
+#else
+      started[t] = (pthread_create(&th[t], NULL, worker, &A[t]) == 0);
+#endif
+      if (!started[t]) worker(&A[t]);   /* no thread: run it here */
+    }
+    for (t=0; t<nthreads; t++)
+    {
+      if (!started[t]) continue;
+#if defined(_WIN32) || defined(_WIN64)
+      WaitForSingleObject(th[t], INFINITE); CloseHandle(th[t]);
+#else
+      pthread_join(th[t], NULL);
+#endif
+    }
+  }
+
+  /* aggregation: mean of the block estimates of each voxel */
+  for(k=0; k<dims[2]; k++)
+  {
+    ck = nblocks(k,f,dims[2]);
+    for(i=0; i<dims[1]; i++)
+    {
+      cki = ck*nblocks(i,f,dims[1]);
+      for(j=0; j<dims[0]; j++)
+      {
+        c  = cki*nblocks(j,f,dims[0]);
+        id = k*sxy+(i*dims[0])+j;
+        if (c==0) fima[id] = ima[id]; else fima[id] /= (float)c;
+      }
+    }
+  }
+
+  free(A); free(started); free(th); free(off); free(means); free(variances);
+}

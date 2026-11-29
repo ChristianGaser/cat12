@@ -1,11 +1,19 @@
-function out = cat_ornlm(in, v, f, h)
-% FORMAT out = cat_ornlm(in, v, f, h)
+function out = cat_ornlm(in, v, f, h, sigma)
+% FORMAT out = cat_ornlm(in, v, f, h[, sigma])
 % 
 % Optimized Blockwise Non Local Means Denoising Filter
 %
-% v - size of search volume (M in paper)
-% f - size of neighborhood (d in paper)
-% h - smoothing parameter
+% v     - size of search volume (M in paper)
+% f     - size of neighborhood (d in paper)
+% h     - smoothing parameter
+% sigma - noise SD for the Rician bias correction, single scalar or map of
+%         the image size (default h)
+%
+% Rician estimate sqrt(min(m2 - 2*sigma^2, m1^2 - sigma^2)) with the
+% weighted mean m1 and mean of squares m2, at least 0.1*sqrt(m2) (no new
+% zeros); weights relative to the best patch (no underflow at small h);
+% blocks without similar patch keep the input (also negative values);
+% h <= 0 returns the input.  Multi-threaded (8 threads).
 %
 %                          Details on ONLM filter                        
 % ***************************************************************************
@@ -33,9 +41,10 @@ disp('Compiling cat_ornlm.c')
 pth = fileparts(which(mfilename));
 p_path = pwd;
 cd(pth);
-mex -O cat_ornlm.c ornlm_float.c 
+mex('-O','COPTIMFLAGS=-O3 -fwrapv -DNDEBUG','cat_ornlm.c','ornlm_float.c');
 cd(p_path);
 
-out = cat_ornlm(in, v, f, h);
+if nargin < 5, sigma = []; end
+out = cat_ornlm(in, v, f, h, sigma);
 
 return
