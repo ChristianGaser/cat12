@@ -13,21 +13,22 @@
 #include "mex.h"
 #include <stdlib.h>
 
-extern void ornlm(float* ima, float* fima, int v, int f, float h, const float* sig, int nsig, const int* dims);
+extern void ornlm(float* ima, float* fima, int v, int f, float h, const float* sig, int nsig, const int* dims, int classic, int nanrep, float nanval);
 
 void mexFunction(int nlhs, mxArray *plhs[], int nrhs, const mxArray *prhs[])
 {
 
 /* Declarations */
 float *ima, *fima, *sig = NULL;
-float h;
-int   nsig = 0;
+float h, nanval = 0.0f;
+int   nsig = 0, classic, nanrep = 0;
+const mxArray *fld;
 int   i, v, f, ndim, dims2[3];
 const mwSize *dims;
 
 /* check inputs */
-if (nrhs!=4 && nrhs!=5)
-  mexErrMsgTxt("4 or 5 inputs required.");
+if (nrhs<4 || nrhs>6)
+  mexErrMsgTxt("4 to 6 inputs required.");
 else if (nlhs>1)
   mexErrMsgTxt("Too many output arguments.");
   
@@ -60,6 +61,18 @@ if (nrhs==5 && !mxIsEmpty(prhs[4])) {
   sig = (float*)mxGetData(prhs[4]);
 }
 
+/* options: classic estimator (default for the former 4-argument call, see
+   ornlm_float.c) and the output value of NaN input voxels */
+classic = (nrhs==4);
+if (nrhs==6 && !mxIsEmpty(prhs[5])) {
+  if (!mxIsStruct(prhs[5]))
+    mexErrMsgTxt("Sixth argument (opt) must be a struct.");
+  fld = mxGetField(prhs[5],0,"classic");
+  if (fld!=NULL && !mxIsEmpty(fld)) classic = (mxGetScalar(fld)!=0);
+  fld = mxGetField(prhs[5],0,"nanval");
+  if (fld!=NULL && !mxIsEmpty(fld)) { nanrep = 1; nanval = (float)mxGetScalar(fld); }
+}
+
 /*Allocate memory and assign output pointer*/
 plhs[0] = mxCreateNumericArray(ndim, dims, mxSINGLE_CLASS, mxREAL);
 
@@ -69,7 +82,7 @@ fima = (float*)mxGetData(plhs[0]);
 /* we need to convert dims to int */
 for(i = 0; i < 3; i++) dims2[i] = (i < ndim) ? (int)dims[i] : 1; 
 
-ornlm(ima, fima, v, f, h, sig, nsig, dims2); 
+ornlm(ima, fima, v, f, h, sig, nsig, dims2, classic, nanrep, nanval); 
 
 return;
 

@@ -56,6 +56,17 @@
  *    the same voxel, so the result does not depend on the number of threads
  *  - fast path for patches inside the volume; the estimate is accumulated in
  *    the output and divided by the block count of the voxel
+ *
+ * Classic mode (classic = 1, RD20261129): the estimator of the version before
+ * 08a4dda0 for the results of the former callers (e.g. cat_vol_pbtsimpleCS4,
+ * cat_surf_createCS4): absolute float weights w = exp(-d/h^2) (underflow to
+ * 0, i.e. almost no filtering at small h), Rician estimate
+ * sqrt(max(0, m2 - 2 sigma^2)) for all blocks (low intensities and NaN become
+ * 0, the sign is lost), variance without the neighbours of the first slice.
+ * The double accumulation and the threads remain (differences ~1e-6).
+ *
+ * NaN (nanrep = 1): voxels that are NaN in the input get the value nanval in
+ * the output (e.g. 0 as the classic mode, or NaN in the classic mode).
  */
 
 #include "cat_glibc_compat.h"
@@ -75,7 +86,7 @@ typedef struct {
   const float *ima, *means, *variances, *sig;
   float *fima;
   const int *dims, *off;
-  int v, f, nsig, Ndims, phase, nphase, tid, nthreads;
+  int v, f, nsig, Ndims, phase, nphase, tid, nthreads, classic;
   float h;
   double hh;
 } ornlm_arg;
@@ -125,11 +136,21 @@ static float distance_inside(const float* ima, int c1, int c2, const int *off, i
 
 /* weighted sums of the values (a1) and squared values (a2) of a patch;
    outside voxels use the patch center */
-static void average_block(const float *ima, int x, int y, int z, int f, double *a1, double *a2, double w, const int* d, const int *off, int n)
+static void average_block(const float *ima, int x, int y, int z, int f, double *a1, double *a2, double w, const int* d, const int *off, int n, int classic)
 {
   int a, b, c, xp, yp, zp, cnt, ci;
   double val;
+  float vf;
 
+  if (classic) {   /* float accumulation of the squares as before (a1 unused) */
+    for (c=-f, cnt=0; c<=f; c++) for (a=-f; a<=f; a++) for (b=-f; b<=f; b++, cnt++) {
+      xp = x+a; yp = y+b; zp = z+c;
+      if (zp<0 || zp>d[2]-1 || yp<0 || yp>d[0]-1 || xp<0 || xp>d[1]-1) vf = ima[z*(d[0]*d[1])+(x*d[0])+y];
+      else vf = ima[zp*(d[0]*d[1])+(xp*d[0])+yp];
+      a2[cnt] = (double)((float)a2[cnt] + vf*vf*(float)w);
+    }
+    return;
+  }
   if (inside(x,y,z,f,d)) {
     ci = z*d[0]*d[1] + x*d[0] + y;
     for (cnt=0; cnt<n; cnt++) { val = (double)ima[ci+off[cnt]]; a1[cnt] += val*w; a2[cnt] += val*val*w; }
@@ -146,11 +167,13 @@ static void average_block(const float *ima, int x, int y, int z, int f, double *
   }
 }
 
-/* Rician corrected estimate; hh = 2 sigma^2, hh = 0 gives the signed mean */
-static float rician_value(double s1, double s2, double gs, double hh)
+/* Rician corrected estimate; hh = 2 sigma^2, hh = 0 gives the signed mean;
+   classic: sqrt(max(0, m2 - hh)) (also for hh = 0, NaN -> 0) */
+static float rician_value(double s1, double s2, double gs, double hh, int classic)
 {
   double m1 = s1/gs, m2 = s2/gs, a2;
 
+  if (classic) { float df = (float)s2/(float)gs - (float)hh; return (df > 0) ? (float)sqrt(df) : 0.0f; }
   if (hh <= 0.0) return (float)m1;
   a2 = m2 - hh;
   if (m1*m1 - 0.5*hh < a2) a2 = m1*m1 - 0.5*hh;
@@ -159,20 +182,20 @@ static float rician_value(double s1, double s2, double gs, double hh)
 }
 
 /* add the block estimate to the voxels of the block inside the volume */
-static void value_block(float *E, int x, int y, int z, int f, const double *a1, const double *a2, double gs, const int* d, const int *off, int n, double hh)
+static void value_block(float *E, int x, int y, int z, int f, const double *a1, const double *a2, double gs, const int* d, const int *off, int n, double hh, int classic)
 {
   int a, b, c, xp, yp, zp, cnt, ci;
 
   if (inside(x,y,z,f,d)) {
     ci = z*d[0]*d[1] + x*d[0] + y;
-    for (cnt=0; cnt<n; cnt++) E[ci+off[cnt]] += rician_value(a1[cnt],a2[cnt],gs,hh);
+    for (cnt=0; cnt<n; cnt++) E[ci+off[cnt]] += rician_value(a1[cnt],a2[cnt],gs,hh,classic);
     return;
   }
   cnt = 0;
   for (c=-f; c<=f; c++) for (a=-f; a<=f; a++) for (b=-f; b<=f; b++) {
     xp = x+a; yp = y+b; zp = z+c;
     if (!(zp<0 || zp>d[2]-1 || yp<0 || yp>d[0]-1 || xp<0 || xp>d[1]-1))
-      E[zp*(d[0]*d[1])+(xp*d[0])+yp] += rician_value(a1[cnt],a2[cnt],gs,hh);
+      E[zp*(d[0]*d[1])+(xp*d[0])+yp] += rician_value(a1[cnt],a2[cnt],gs,hh,classic);
     cnt++;
   }
 }
@@ -195,6 +218,7 @@ static void process_slice(const ornlm_arg *A, int k, double *a1, double *a2, int
   const int sxy = d[0]*d[1], v = A->v, f = A->f, n = A->Ndims;
   const float epsilon = 0.00001f, mu1 = 0.9f, var1 = 0.5f;
   const double h2 = (double)A->h*(double)A->h;
+  const float hf2 = A->h*A->h;   /* classic: float weights as before */
   int i, j, ii, jj, kk, ni, nj, nk, nc, ci, c0, cin, t;
   float d0, dmin, t1, t2;
   double w, totalweight, wmax, hb;
@@ -236,23 +260,24 @@ static void process_slice(const ornlm_arg *A, int k, double *a1, double *a2, int
       wmax = 0.0;
       for (ci=0; ci<nc; ci++)
       {
-        w = exp(-((double)cd[ci] - (double)dmin)/h2);
+        if (A->classic) w = (double)(float)exp(-(double)(cd[ci]/hf2));
+        else            w = exp(-((double)cd[ci] - (double)dmin)/h2);
         if (w>wmax) wmax = w;
-        average_block(ima, cni[ci], cnj[ci], cnk[ci], f, a1, a2, w, d, off, n);
-        totalweight += w;
+        average_block(ima, cni[ci], cnj[ci], cnk[ci], f, a1, a2, w, d, off, n, A->classic);
+        if (A->classic) totalweight = (double)((float)totalweight + (float)w); else totalweight += w;
       }
       if (wmax==0.0) wmax = 1.0;
 
       /* the block itself with the maximum weight */
-      average_block(ima, i, j, k, f, a1, a2, wmax, d, off, n);
-      totalweight += wmax;
-      value_block(A->fima, i, j, k, f, a1, a2, totalweight, d, off, n, (nc>0) ? hb : 0.0);
+      average_block(ima, i, j, k, f, a1, a2, wmax, d, off, n, A->classic);
+      if (A->classic) totalweight = (double)((float)totalweight + (float)wmax); else totalweight += wmax;
+      value_block(A->fima, i, j, k, f, a1, a2, totalweight, d, off, n, (A->classic || nc>0) ? hb : 0.0, A->classic);
     }
     else
     {
       /* flat block: keep the input */
-      average_block(ima, i, j, k, f, a1, a2, 1.0, d, off, n);
-      value_block(A->fima, i, j, k, f, a1, a2, 1.0, d, off, n, 0.0);
+      average_block(ima, i, j, k, f, a1, a2, 1.0, d, off, n, A->classic);
+      value_block(A->fima, i, j, k, f, a1, a2, 1.0, d, off, n, A->classic ? hb : 0.0, A->classic);
     }
   }
 }
@@ -278,7 +303,7 @@ static void *worker(void *p)
   return 0;
 }
 
-void ornlm(float* ima, float* fima, int v, int f, float h, const float* sig, int nsig, const int* dims)
+void ornlm(float* ima, float* fima, int v, int f, float h, const float* sig, int nsig, const int* dims, int classic, int nanrep, float nanval)
 {
   float *means, *variances, mean, var, m, df;
   int *off, Ndims, vol, sxy, i, j, k, ii, jj, kk, ni, nj, nk, indice, t, p, nthreads, nphase, cnt, ck, cki, c, id;
@@ -296,12 +321,12 @@ void ornlm(float* ima, float* fima, int v, int f, float h, const float* sig, int
 
   /* no filtering without smoothing parameter */
   if (!(h > 0)) {
-    for (i=0; i<vol; i++) fima[i] = ima[i];
+    for (i=0; i<vol; i++) fima[i] = (nanrep && ima[i] != ima[i]) ? nanval : ima[i];
     return;
   }
 
   /* Rician term 2 sigma^2 (sig map: per block) */
-  if (sig == NULL) hh = 2.0*(double)h*(double)h;
+  if (sig == NULL) hh = classic ? (double)(2.0f*h*h) : 2.0*(double)h*(double)h;
   else if (nsig == 1) hh = 2.0*(double)sig[0]*(double)sig[0];
   else hh = 0;
   Ndims = (2*f+1)*(2*f+1)*(2*f+1);
@@ -340,7 +365,7 @@ void ornlm(float* ima, float* fima, int v, int f, float h, const float* sig, int
     for(ii=-1; ii<=1; ii++) for(jj=-1; jj<=1; jj++) for(kk=-1; kk<=1; kk++)
     {
       ni=i+ii; nj=j+jj; nk=k+kk;
-      if(ni>=0 && nj>=0 && nk>=0 && ni<dims[1] && nj<dims[0] && nk<dims[2])
+      if(ni>=0 && nj>=0 && nk>=(classic ? 1 : 0) && ni<dims[1] && nj<dims[0] && nk<dims[2])
       { df = ima[nk*sxy+(ni*dims[0])+nj] - m; var += df*df; indice++; }
     }
     variances[k*sxy+(i*dims[0])+j] = (indice>1) ? var/(float)(indice-1) : 0.0f;
@@ -363,7 +388,7 @@ void ornlm(float* ima, float* fima, int v, int f, float h, const float* sig, int
       A[t].ima = ima; A[t].means = means; A[t].variances = variances; A[t].sig = sig;
       A[t].fima = fima; A[t].dims = dims; A[t].off = off; A[t].v = v; A[t].f = f;
       A[t].nsig = nsig; A[t].Ndims = Ndims; A[t].phase = p; A[t].nphase = nphase;
-      A[t].tid = t; A[t].nthreads = nthreads; A[t].h = h; A[t].hh = hh;
+      A[t].tid = t; A[t].nthreads = nthreads; A[t].h = h; A[t].hh = hh; A[t].classic = classic;
 #if defined(_WIN32) || defined(_WIN64)
       th[t] = (HANDLE)_beginthreadex(NULL, 0, &worker, &A[t], 0, NULL);
       started[t] = (th[t] != 0);
@@ -395,6 +420,7 @@ void ornlm(float* ima, float* fima, int v, int f, float h, const float* sig, int
         c  = cki*nblocks(j,f,dims[0]);
         id = k*sxy+(i*dims[0])+j;
         if (c==0) fima[id] = ima[id]; else fima[id] /= (float)c;
+        if (nanrep && ima[id] != ima[id]) fima[id] = nanval;
       }
     }
   }
