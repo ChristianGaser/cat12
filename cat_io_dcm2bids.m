@@ -173,12 +173,12 @@ function out = cat_io_dcm2bids(job)
   if job.opts.output > 0
     % BIDS directory with the names of the selected protocol directories
     % (e.g. BIDS-DZPG3T), and "nonconform" for the export of all scans 
-    % (opts.output 3, i.e. also scans without conform protocol, e.g. 
+    % (opts.output 4 and 5, i.e. also scans without conform protocol, e.g. 
     % BIDS-DZPG3T-nonconform), otherwise BIDS (no protocol directories) 
     pnam = {}; 
     Pp = cellstr(Pprodictdirs); Pp = Pp(~cellfun('isempty',Pp)); if ~isempty(Pp), pnam = reshape(spm_file(Pp,'basename'),1,[]); end
     job.BIDSsubdir = strjoin([{'BIDS'} pnam],'-');
-    if ~isempty(pnam) && job.opts.output == 3 && ~job.opts.protocolsubdirs
+    if ~isempty(pnam) && job.opts.output >= 4 && ~job.opts.protocolsubdirs
       job.BIDSsubdir = [job.BIDSsubdir '-nonconform'];
     end
     % export of only the selected scans: own BIDS directory (with its private
@@ -371,7 +371,7 @@ function out = cat_io_dcm2bids(job)
       % (the subject and session reports of the parallel processes are 
       % already rendered, see cat_io_dcm2bids_parallel)
       ropts = job.opts.render; if R.rendered, ropts.subjects = 0; end
-      ropts.dbdir = Pmdbdir; % (derivatives of the database, see opts.preprocessing = 1)
+      ropts.dbdir = Pmdbdir; % (derivatives of the database, see opts.output 2 and 4)
       cat_io_dcm2bids_render( fullfile(Poutdir,job.BIDSdir,job.BIDSsubdir), ...
         fullfile(Poutdir,[job.BIDSdir '-report'],'render',job.BIDSsubdir), ropts);
       

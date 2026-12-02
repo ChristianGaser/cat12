@@ -34,6 +34,7 @@ function varargout = cat_io_dcm2bids_helper(action,varargin)
 %    need = cat_io_dcm2bids_helper('diskCheck',Psnr,Pmdbdir,Pbids,opts,nproc)
 %    cat_io_dcm2bids_helper('workClear')
 %    cat_io_dcm2bids_helper('exportNii',P,Pout,opts)
+%    ex = cat_io_dcm2bids_helper('ppExport',opts)
 %    cat_io_dcm2bids_helper('registerDerivative',P,Pout)
 %    D = cat_io_dcm2bids_helper('derivativeIndex',Pmdbdir)
 %    cat_io_dcm2bids_helper('removeAcquisitionTime',P)
@@ -51,7 +52,7 @@ function varargout = cat_io_dcm2bids_helper(action,varargin)
 
   switch action
     case {'readText','writeText','writeJSON','absPath','normPath','canonPath','derivativesDir', ...
-          'niiHeaderInfo','niiVolume','prepNii','prepNiigz','gzipFile','exportNii','removeAcquisitionTime', ...
+          'niiHeaderInfo','niiVolume','prepNii','prepNiigz','gzipFile','exportNii','ppExport','removeAcquisitionTime', ...
           'registerDerivative','derivativeIndex','diskSpeed','workSetup','workCheck','workClear','diskCheck', ...
           'conversionInfo','realignedVolumes','realignedVolume', ...
           'updateTable','writeTable','catRecords','software','printPDF','ratingMean'}
@@ -610,8 +611,8 @@ function need = diskCheck(Psnr,Pmdbdir,Pbids,opts,nproc)
 %    BIDS imports) and their derivatives (opts.preprocessing, about 0.2 GB
 %    per new session)
 %  - BIDS directory Pbids: the export of these images (opts.gzipe) with
-%    the QC and derivatives (about 0.1 GB per new session, 0.3 GB for 
-%    opts.preprocessing = 2), also the images of all other scans for the 
+%    the QC and derivatives (about 0.1 GB per new session, 0.3 GB with the
+%    export of the preprocessing, opts.output 3 and 5), also the images of all other scans for the 
 %    export of only the selected scans (opts.exportmode = 2)
 %  - DICOM export of the new scans (opts.dicomexport, about 0.6 times their
 %    DICOM data, zipped) next to the database
@@ -660,7 +661,7 @@ function need = diskCheck(Psnr,Pmdbdir,Pbids,opts,nproc)
   % estimates of the targets (GB) summed up by disk
   GB = 1e9; 
   T  = {Pmdbdir, (dcm * fi + src) / GB + 0.2 * nses * (opts.preprocessing > 0), 'database'; 
-        Pbids,   (dcm * fe + src * fe / fi) / GB + nses * (0.1 + 0.2 * (opts.preprocessing > 1)) + ...
+        Pbids,   (dcm * fe + src * fe / fi) / GB + nses * (0.1 + 0.2 * (opts.preprocessing > 0 && ppExport(opts))) + ...
                  (opts.exportmode == 2) * img * fe / fi / GB, 'BIDS'; 
         fileparts(Pmdbdir), (opts.dicomexport > 0) * 0.6 * dcm / GB, 'DICOM export'}; 
   if isfield(opts,'workroot') && ~isempty(opts.workroot)
@@ -731,11 +732,20 @@ function s = sameFile(P,Pc)
   s = isscalar(d) && isscalar(dc) && d.bytes == dc.bytes && abs(d.datenum - dc.datenum) < 1/86400; 
 end
 % =========================================================================
+function ex = ppExport(opts)
+%ppExport. True for the export of the maps of the basic preprocessing to 
+%  the BIDS derivatives (opts.output 3 and 5, i.e. the fitting or all 
+%  protocols with the preprocessing results), otherwise the maps stay in 
+%  the database and are only registered in its derivatives index (see 
+%  registerDerivative).
+  ex = isfield(opts,'output') && any(opts.output == [3 5]);
+end
+% =========================================================================
 function registerDerivative(P,Pout)
 %registerDerivative. Index of the derivatives of the database: the result
 %  P of the database (e.g. the label map c0 or a DTI map of a scan) as the
 %  BIDS derivative Pout (without extension, i.e. with the extension of P, 
-%  as for exportNii), also if it is not exported (opts.preprocessing = 1).
+%  as for exportNii), also if it is not exported (opts.output 2 and 4).
 %  The renderings and the report tables use the database file for such 
 %  derivatives (see derivativeIndex), i.e. the database is not part of the
 %  BIDS directories. The index catDCM2BIDSderivatives.json is stored in the

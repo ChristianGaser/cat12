@@ -1215,7 +1215,7 @@ function R = testLevels(E,levels)
     p  = cat_io_dcm2bids_pp_anat('levelParameters',levels(li)); S = [];
     if levels(li) == 1 && exist(Pl,'file'), load(Pl,'S'); end
     if ~isfield(S,'version') || S.version < p.version % (level 1 only once for each version of the results)
-      job = job0; job.data = {DB}; job.opts.preprocessing = 2; job.opts.rerun = 1; job.opts.pplevel = levels(li); %#ok<STRNU>
+      job = job0; job.data = {DB}; job.opts.preprocessing = 1; job.opts.output = 5; job.opts.rerun = 1; job.opts.pplevel = levels(li); %#ok<STRNU>
       t0 = datetime('now'); t = tic; evalc('cat_io_dcm2bids(job);'); ttotal = toc(t);
       S = levelResults(DB,O,levels(li),t0); S.ttotal = ttotal; S.version = p.version;
       save(Pl,'S');

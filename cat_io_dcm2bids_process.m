@@ -291,17 +291,17 @@ function R = processScans(C,Psnr,convmsg)
           datatype{sci},suffix{sci},ent{sci},PT,''); 
         fprintf('\n'); continue
       end
-      if job.opts.output == 2 && strcmp(PT.status,'nonconform') && isempty(PT.fallback)
-        % output 2: only scans with a conform or semiconform protocol (PFR
+      if job.opts.output < 4 && strcmp(PT.status,'nonconform') && isempty(PT.fallback)
+        % output 2 and 3: only scans with a conform or semiconform protocol (PFR
         % <= opts.protocol.status(2), all scans without protocols) or with a
         % fallback protocol (e.g. the T1w of another sequence, see
         % fallbackProtocol in cat_io_dcm2bids_protocols), i.e. other scans
         % with a nonconform protocol are only part of the tables of the
-        % database (output 3 for all scans)
+        % database (output 4 and 5 for all scans)
         [datatype{sci},suffix{sci},ent{sci}] = scanType(pname,Vjson{sci},Isrc,isbids); 
         [rec{sci},varg{sci}] = scanRecord(Vjson{sci},scanid{sci},siteDB,fileparts(Pdbdir{sci}), ...
           datatype{sci},suffix{sci},ent{sci},PT,''); 
-        cat_io_cprintf([.5 .5 .5],' nonconform protocol (not exported, see output 3)\n'); continue
+        cat_io_cprintf([.5 .5 .5],' nonconform protocol (not exported, see output 4)\n'); continue
       end
 
       % protocol directory 
@@ -616,14 +616,23 @@ function R = processScans(C,Psnr,convmsg)
         % segmentation of the anatomical scan of the session (one per session,
         % e.g. the T1w with the best quality rating, see anatScan in 
         % cat_io_dcm2bids_pp_anat) and its derivatives 
-        ia = sesids(cat_io_dcm2bids_pp_anat('anatScan',Pdbnii(sesids),datatype(sesids),suffix(sesids))); 
+        % (opts.preprocessing = 2: all anatomical scans, e.g. rescans and
+        % test-retest scans, with the scan ia as reference of the session,
+        % see anatScans)
+        ia = sesids(cat_io_dcm2bids_pp_anat('anatScan',Pdbnii(sesids),datatype(sesids),suffix(sesids)));
         if ~isempty(ia) && job.opts.preprocessing
-          try
-            cat_io_dcm2bids_pp_anat('segmentanat',cat_io_dcm2bids_pp_anat('anonymize',Pdbnii{ia},job.opts,datatype{ia}), ...
-              datatype{ia},job.opts); 
-            exportSegmentation(Pdbnii{ia},BIDSpathd{ia},BIDSfile{ia},job.opts); 
-          catch e
-            cat_io_cprintf('err','%60s : segmentation failed: %s\n',spm_file(BIDSfile{ia},'basename'),e.message); 
+          ias = ia;
+          if job.opts.preprocessing > 1
+            ias = sesids(cat_io_dcm2bids_pp_anat('anatScans',Pdbnii(sesids),datatype(sesids),suffix(sesids)));
+          end
+          for ii = ias
+            try
+              cat_io_dcm2bids_pp_anat('segmentanat',cat_io_dcm2bids_pp_anat('anonymize',Pdbnii{ii},job.opts,datatype{ii}), ...
+                datatype{ii},job.opts);
+              exportSegmentation(Pdbnii{ii},BIDSpathd{ii},BIDSfile{ii},job.opts);
+            catch e
+              cat_io_cprintf('err','%60s : segmentation failed: %s\n',spm_file(BIDSfile{ii},'basename'),e.message);
+            end
           end
         end
         noanat = isempty(ia) && job.opts.preprocessing && any(ismember(datatype(sesids),{'dwi','func'}));
@@ -915,7 +924,7 @@ function exportSegmentation(Pdbnii,BIDSpathd,BIDSfile,opts)
 %exportSegmentation. BIDS derivatives of the segmentation of the database
 %  image Pdbnii (the anatomical scan of a session, see anatScan and
 %  segmentanat in cat_io_dcm2bids_pp_anat): the volumes (JSON) and for
-%  opts.preprocessing > 1 the label map c0, the bias-corrected image m, 
+%  opts.output 3 and 5 the label map c0, the bias-corrected image m, 
 %  the modulated normalized GM map mwc1, and the atlas label maps 
 %  lotter2025_ (GM regions) and hcp1065_ (WM tracts, of the anonymized or
 %  denoised image), which are 
@@ -933,7 +942,7 @@ function exportSegmentation(Pdbnii,BIDSpathd,BIDSfile,opts)
       P = fullfile(pth,[pre{1} p2{1} nam '.nii.gz']); if ~exist(P,'file'), P = P(1:end-3); end
       if exist(P,'file')
         cat_io_dcm2bids_helper('registerDerivative',P,fullfile(BIDSpathd,[pre{1} bnam]));
-        if opts.preprocessing > 1
+        if cat_io_dcm2bids_helper('ppExport',opts)
           cat_io_dcm2bids_helper('exportNii',P,fullfile(BIDSpathd,[pre{1} bnam]),opts); 
         end
         break

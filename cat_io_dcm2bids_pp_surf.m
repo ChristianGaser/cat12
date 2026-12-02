@@ -42,7 +42,7 @@ function varargout = cat_io_dcm2bids_pp_surf(action,varargin)
 %        ROIid of lotter2025, 0 for the medial wall), e.g. for the rendering
 %  The results are saved in the database (catDCM2BIDSsurf_<scan>.json and 
 %  catDCM2BIDSsurf_<lh|rh>_<scan>.gii) and copied to the BIDS derivatives
-%  (the surfaces for opts.preprocessing > 1, otherwise only registered in
+%  (the surfaces for opts.output 3 and 5, otherwise only registered in
 %  the derivatives index of the database). Results of another version of
 %  this function (method.version) are processed again.
 %
@@ -65,11 +65,33 @@ end
 % =========================================================================
 function processSession(Pdbnii,Vjson,datatype,suffix,BIDSpathd,BIDSfile,opts) %#ok<INUSL>
 %processSession. Surface values of the segmented anatomical scan of a
-%  session (see sessionAnat in cat_io_dcm2bids_pp_anat) with the database
-%  images Pdbnii, sidecars Vjson, BIDS datatype and suffix, derivatives
-%  directory BIDSpathd, and BIDS file of all scans of the session.
+%  session (see sessionAnat in cat_io_dcm2bids_pp_anat, and of all its 
+%  segmented anatomical scans for opts.preprocessing = 2, see anatScans) 
+%  with the database images Pdbnii, sidecars Vjson, BIDS datatype and 
+%  suffix, derivatives directory BIDSpathd, and BIDS file of all scans of
+%  the session.
   A = cat_io_dcm2bids_pp_anat('sessionAnat',Pdbnii,datatype,suffix);
   if isempty(A), return; end
+  ids = A.i; 
+  if isfield(opts,'preprocessing') && opts.preprocessing > 1
+    ids = cat_io_dcm2bids_pp_anat('anatScans',Pdbnii,datatype,suffix); 
+  end
+  for i = ids
+    if i ~= A.i
+      Ai = cat_io_dcm2bids_pp_anat('sessionAnat',Pdbnii,datatype,suffix,i); 
+      if isempty(Ai), continue; end
+    else
+      Ai = A; 
+    end
+    processAnat(Ai,Pdbnii,BIDSpathd,BIDSfile,opts); 
+  end
+end
+% =========================================================================
+function processAnat(A,Pdbnii,BIDSpathd,BIDSfile,opts)
+%processAnat. Surface values of the segmented anatomical scan A (see 
+%  sessionAnat in cat_io_dcm2bids_pp_anat) of the session with the 
+%  database images Pdbnii, derivatives directory BIDSpathd, and BIDS file
+%  of all scans of the session (see processSession).
   [pth,nam] = fileparts(regexprep(Pdbnii{A.i},'\.gz$',''));
   Pjson = fullfile(pth,['catDCM2BIDSsurf_' regexprep(nam,'^anon_','') '.json']);
   run = ~exist(Pjson,'file') || opts.rerun;
@@ -91,7 +113,7 @@ function processSession(Pdbnii,Vjson,datatype,suffix,BIDSpathd,BIDSfile,opts) %#
       Pgii = surfFile(Pjson,side{1}); if ~exist(Pgii,'file'), continue; end
       Pbgii = fullfile(BIDSpathd{A.i},['catDCM2BIDSsurf_' side{1} '_' bnam '.gii']);
       cat_io_dcm2bids_helper('registerDerivative',Pgii,regexprep(Pbgii,'\.gii$',''));
-      if opts.preprocessing > 1, copyfile(Pgii,Pbgii); end
+      if cat_io_dcm2bids_helper('ppExport',opts), copyfile(Pgii,Pbgii); end
     end
   end
   G = J.global;

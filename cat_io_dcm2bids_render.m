@@ -175,7 +175,7 @@ function cat_io_dcm2bids_render(PBIDS,Preport,ropts)
 %                 R1/R2 of all subjects are rendered after all packages ({})
 %   .dbdir     .. database directory with the derivatives index, i.e. the
 %                 derivatives that were not exported to the BIDS
-%                 derivatives (opts.preprocessing = 1, see registerDerivative
+%                 derivatives (opts.output 2 and 4, see registerDerivative
 %                 in cat_io_dcm2bids_helper) are rendered from the database
 %                 as if they were exported ('' - catDCM2BIDSdb of the output
 %                 directory of PBIDS if available)
@@ -2224,7 +2224,7 @@ end
 % =========================================================================
 function P = sourceFile(P,D)
 %sourceFile. File of the BIDS derivative P that is read, i.e. its database
-%  file for a derivative that was not exported (opts.preprocessing = 1,
+%  file for a derivative that was not exported (opts.output 2 and 4,
 %  see registerDerivative in cat_io_dcm2bids_helper), otherwise P. All
 %  names and outputs of the rendering use the BIDS name P, only the reading
 %  uses the database file. The derivatives index D (map of the BIDS

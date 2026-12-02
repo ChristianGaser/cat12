@@ -7,7 +7,8 @@ function varargout = cat_io_dcm2bids_pp_dwi(action,varargin)
 %  with the parameters of the preprocessing level opts.pplevel (see 
 %  levelParameters in cat_io_dcm2bids_pp_anat, i.e. the resolution and settings
 %  of SCOPE, and only the first scan of each b-value scheme for higher 
-%  levels, e.g. the standard and the advanced protocol, whereas subsets of
+%  levels, e.g. the standard and the advanced protocol, unless all scans 
+%  are processed by opts.preprocessing = 2, whereas subsets of
 %  the directions were tested but not used, as they bias the FA):
 %    (1) realigned images of the QC (otherwise the original images),
 %        denoised by sanlm for opts.denoise (each volume)
@@ -50,7 +51,7 @@ function varargout = cat_io_dcm2bids_pp_dwi(action,varargin)
 %  T1w segmentation, e.g. for voxel-based analyses, see warpToMNI, and the 
 %  DEC map in the space of the T1w DECt1w by the non-linear coregistration,
 %  e.g. as overlay of the T1w, see toT1w) and copied to the BIDS 
-%  derivatives (the maps only for opts.preprocessing > 1, otherwise only in
+%  derivatives (the maps only for opts.output 3 and 5, otherwise only in
 %  the derivatives index of the database, rendered with 
 %  their scan besides wFA and DECt1w, see cat_io_dcm2bids_render). The
 %  segmentation is the one of the session (T1w, otherwise UNIT1, T2w, or
@@ -109,17 +110,20 @@ function processSession(Pdbnii,Vjson,datatype,suffix,BIDSpathd,BIDSfile,opts)
   p = cat_io_dcm2bids_pp_anat('levelParameters',opts.pplevel);
   % for higher levels only the first scan of each b-value scheme (shells
   % rounded to 500 s/mm2, e.g. the standard and the advanced protocol of the
-  % DZPG, but not a repeated scan of a protocol), others only if processed before
+  % DZPG, but not a repeated scan of a protocol), others only if processed 
+  % before (all scans for opts.preprocessing = 2, e.g. rescans and tests)
+  allscans = isfield(opts,'preprocessing') && opts.preprocessing > 1; 
   key  = cellfun(@(x) mat2str(unique(500 * round(x(:)' / 500))),b(dti),'UniformOutput',false);
-  [~,first] = unique(key,'stable'); comp = ~p.onescan | ismember(1:numel(dti),first);
+  [~,first] = unique(key,'stable'); comp = ~p.onescan | allscans | ismember(1:numel(dti),first);
   % mixed DTI (opts.dtimix): only the scan with the most DTI volumes (the
   % grid of the mixed DTI, e.g. the standard protocol of the DZPG) is
   % processed alone, further scans (e.g. the advanced protocol) only in the
-  % mixed DTI (their single results of former runs are removed)
+  % mixed DTI (their single results of former runs are removed), but all 
+  % scans also alone for opts.preprocessing = 2
   mixsc = dti(comp); alone = true(1,numel(dti));
   if opts.dtimix && numel(mixsc) > 1
     nd = cellfun(@(x) sum(x > 500 & x <= dtiShell(x)),b(mixsc)); [~,o] = sort(nd,'descend'); mixsc = mixsc(o);
-    alone = dti == mixsc(1);
+    alone = dti == mixsc(1) | allscans;
     for i = dti(~alone), removeSingle(Pdbnii{i}); end
   end
   for ii = find(alone)
@@ -244,7 +248,7 @@ end
 % =========================================================================
 function exportResults(Pjson,pth,pre,nam,maps,BIDSpathd,BIDSfile,opts)
 %exportResults. Copy of the results Pjson and of the maps <pre><map>_<nam>
-%  (for opts.preprocessing > 1, otherwise only registered in the 
+%  (for opts.output 3 and 5, otherwise only registered in the 
 %  derivatives index of the database, see registerDerivative in 
 %  cat_io_dcm2bids_helper) to the BIDS derivatives BIDSpathd with the
 %  BIDS name of the scan (e.g. catDCM2BIDSdwi_FA_<BIDS name>).
@@ -256,7 +260,7 @@ function exportResults(Pjson,pth,pre,nam,maps,BIDSpathd,BIDSfile,opts)
     if ~exist(Pmap,'file'), Pmap = fullfile(pth,[pre maps{mi} '_' nam '.nii.gz']); end
     if exist(Pmap,'file')
       cat_io_dcm2bids_helper('registerDerivative',Pmap,fullfile(BIDSpathd,[pre maps{mi} '_' bnam]));
-      if opts.preprocessing > 1
+      if cat_io_dcm2bids_helper('ppExport',opts)
         cat_io_dcm2bids_helper('exportNii',Pmap,fullfile(BIDSpathd,[pre maps{mi} '_' bnam]),opts);
       end
     end

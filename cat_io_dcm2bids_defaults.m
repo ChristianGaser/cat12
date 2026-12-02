@@ -45,7 +45,10 @@ function def = cat_io_dcm2bids_defaults
   def.opts.tolerance        = 0.5;   % tolerance in percent for numeric MR parameters (only for rounding, as the same
                                      % protocol results in the same values, see testProtocols in cat_io_dcm2bids_protocols)
   def.opts.Pdcm2nii         = '';    % dcm2niix executable ('' - detected if required, see cat_io_dcm2bids_importDCM)
-  def.opts.output           = 3;     % 0-tables only, 1-only json, 2-json+nii of scans with (semi)conform protocol, 3-all
+  def.opts.output           = 4;     % 0-tables only, 1-only json, 2-json+nii of scans with (semi)conform protocol, 
+                                     % 4-all scans; 3 and 5 as 2 and 4 with the export of the maps of the basic 
+                                     % preprocessing (derivatives), whose maps otherwise stay in the database and are 
+                                     % used for the renderings and report (derivatives index)
   def.opts.sitelength       = 3;     % letters of the city in the site abbreviation without site dictionary (city, 
                                      % manufacturer, and field strength, e.g. HeiSI30T, see siteRegistry in 
                                      % cat_io_dcm2bids_protocols)
@@ -92,10 +95,12 @@ function def = cat_io_dcm2bids_defaults
   def.opts.workcache        = 8;     % maximum size of the unzipped images of the work directory per process in GB
   def.opts.workroot         = '';    % (internal: work directory of this run, see workSetup)
   def.opts.runqc            = 1;     % run QC (all data)
-  def.opts.preprocessing    = 1;     % basic preprocessing of all scans: 0 - none, 1 - processing (segmentation 
-                                     % of anat, DTI of dwi, rs-fMRI measures of func, see cat_io_dcm2bids_pp_anat*), 
-                                     % 2 - processing with derivatives (maps), whereas the maps of 1 stay in the 
-                                     % database and are used for the renderings and report (derivatives index)
+  def.opts.preprocessing    = 1;     % basic preprocessing (segmentation of anat, DTI of dwi, rs-fMRI measures of 
+                                     % func, see cat_io_dcm2bids_pp_anat*): 0 - none, 1 - best scan (one segmentation
+                                     % per session, see anatScan, and for pplevel >= 3 only the first DWI and BOLD scan
+                                     % of a protocol), 2 - all scans (all anatomical, DWI, and BOLD scans, e.g. for 
+                                     % rescans and tests, with the best anatomical scan as reference of the session);
+                                     % the export of the maps is controlled by opts.output (3 and 5)
   def.opts.denoise          = 0;     % denoising (sanlm) of the DWI volumes (anat: ORNLM within the CAT-SPM-PVM segmentation, RD20261129) 
                                      % before the tensor fit (see cat_io_dcm2bids_pp_dwi)
   def.opts.pplevel          = 4;     % preprocessing level, i.e. accuracy and time of the DTI and rs-fMRI measures 
@@ -109,7 +114,7 @@ function def = cat_io_dcm2bids_defaults
                                      % FLAIR, see anatScan in cat_io_dcm2bids_pp_anat)
   def.opts.dtimix           = 1;     % mixed DTI of several DWI scans of a session (e.g. the standard and advanced
                                      % protocol of the DZPG, see processMix in cat_io_dcm2bids_pp_dwi)
-  def.opts.dtimaps          = 1;     % DTI maps for opts.preprocessing = 2 (see cat_io_dcm2bids_pp_dwi): 1 - FA,
+  def.opts.dtimaps          = 1;     % DTI maps for opts.output 3 and 5 (see cat_io_dcm2bids_pp_dwi): 1 - FA,
                                      % DEC (direction-encoded colors), and the normalized FA (wFA, e.g. for voxel-
                                      % based analyses), 2 - also MD, AD, and RD (their white matter values are
                                      % always estimated)
@@ -199,7 +204,7 @@ function def = cat_io_dcm2bids_defaults
   % T2w, FLAIR, BOLD, DWI of all vendors and field strengths), i.e. scans
   % that are nonconform to the protocols of the study but fit one of these
   % protocols are exported with "nonconform" in the acq label (also by
-  % opts.output 2) and preprocessed (e.g. the T1w of another sequence for
+  % opts.output 2 and 3) and preprocessed (e.g. the T1w of another sequence for
   % the segmentation, see fallbackProtocol in cat_io_dcm2bids_protocols,
   % '' - nonconform scans are only part of the tables of the database)
   def.opts.protocol.fallback = fullfile(fileparts(mfilename('fullpath')),'DCM2BIDS','protocols','nonconform');
@@ -239,7 +244,7 @@ function def = cat_io_dcm2bids_defaults
                                        % e.g. of a subject package, see cat_io_dcm2bids_parallel), with the slice
                                        % cache for R1/R2 (empty - all subjects and outputs)
   def.opts.render.dbdir     = '';      % database directory with the index of the derivatives that were not exported
-                                       % (opts.preprocessing = 1, see registerDerivative in cat_io_dcm2bids_helper)
+                                       % (opts.output 2 and 4, see registerDerivative in cat_io_dcm2bids_helper)
                                        % ('' - catDCM2BIDSdb of the output directory)
 
   % report figure of each BIDS directory (see cat_io_dcm2bids_reportfig): A4

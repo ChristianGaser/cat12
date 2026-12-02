@@ -309,7 +309,7 @@ function R = sessionData(Poutdir,job,Psub)
 %sessionData. Sessions of the BIDS directory of the job with a bias-
 %  corrected T1w of the basic preprocessing (index of the derivatives of
 %  the database, catDCM2BIDSderivatives.json, i.e. the BIDS derivative or
-%  its database source for opts.preprocessing = 1), one T1w per session
+%  its database source for opts.output 2 and 4), one T1w per session
 %  (the one with CAT surfaces, otherwise the first): T1w (msub*), label
 %  map (c0), atlas (lotter2025), segmentation values (catDCM2BIDSsegus),
 %  registration (catDCM2BIDSaffine, rigid part for the head orientation
@@ -594,10 +594,10 @@ function [S,wmI] = sliceImages(R,V,G,A)
       for ci = 1:3, rgb(:,:,ci) = rgb(:,:,ci) .* (1 - a) + a .* dc(:,:,ci) .* (0.5 + 0.6 * I); end
     end
     % hippocampus
-    hc = ismember(s.L,A.hc); he = hc & ~imerode(hc,ones(2*round(0.5/r) + 1)); a = 0.35 * hc + 0.5 * he; % (outline 0.5 mm)
+    hc = ismember(s.L,A.hc); he = hc & ~erode2D(hc,round(0.5/r)); a = 0.35 * hc + 0.5 * he; % (outline 0.5 mm)
     for ci = 1:3, rgb(:,:,ci) = rgb(:,:,ci) .* (1 - a) + a * G.hccol(ci); end
     % removed face (black with hatch up to 30 mm from the head)
-    hd = s.I > 0.08 * wmI; f = s.pv < 0 & ~hd & bwdist(hd) * r < 30;
+    hd = s.I > 0.08 * wmI; f = s.pv < 0 & ~hd & cat_vbdist(single(hd)) * r < 30;
     [ii,jj] = ndgrid(1:size(f,1),1:size(f,2)); hatch = f & mod(ii + jj,round(7/r)) < round(1.5/r); % (lines of 1.5 mm every 7 mm)
     rgb = rgb .* repmat(~f,[1 1 3]) + 0.30 * repmat(hatch,[1 1 3]);
     % positions of the labels (most interior pixel of the structure)
@@ -618,7 +618,15 @@ function p = interior(m,U,W)
 %interior. Most interior pixel of the mask m (maximum distance to its
 %  border) in the slice coordinates U, W (empty for an empty mask).
   p = []; if ~any(m(:)), return; end
-  d = bwdist(~m); [~,i] = max(d(:)); p = [U(i) W(i)];
+  d = cat_vbdist(single(~m)); [~,i] = max(d(:)); p = [U(i) W(i)];
+end
+% -------------------------------------------------------------------------
+function m = erode2D(m,n)
+%erode2D. Erosion of the 2D mask m by n pixels (square of 2n+1 pixels, 
+%  border as foreground) by cat_vol_morph, which needs a 3D volume (the 
+%  middle of 3 equal slices, i.e. without effect of the third dimension).
+  if n < 1 || ~any(m(:)), return; end
+  m = cat_vol_morph(repmat(m,[1 1 3]),'e',n); m = m(:,:,2);
 end
 % -------------------------------------------------------------------------
 function [img,ct,co] = surfaceImage(R,V,G,A,wmI)
@@ -752,9 +760,10 @@ function H = headSurface(R,V,wmI)
   vx = sqrt(sum(V.T1w.mat(1:3,1:3).^2)); st = max(1,round(2 ./ vx));
   Ys = zeros(size(V.T1w.Y)); spm_smooth(double(V.T1w.Y),Ys,4 ./ vx);
   Ys = Ys(1:st(1):end,1:st(2):end,1:st(3):end) > 0.15 * wmI;
-  cc = bwconncomp(Ys,6); if cc.NumObjects == 0, return; end
-  [~,li] = max(cellfun(@numel,cc.PixelIdxList)); Ys(:) = false; Ys(cc.PixelIdxList{li}) = true;
-  Ys = imfill(Ys,'holes');
+  if ~any(Ys(:)), return; end
+  Ys = cat_vol_morph(Ys,'l') > 0.5;                     % largest component (6-connectivity)
+  Yb = true(size(Ys) + 2); Yb(2:end-1,2:end-1,2:end-1) = ~Ys; % (background with border)
+  Yb = cat_vol_morph(Yb,'l') > 0.5; Ys = ~Yb(2:end-1,2:end-1,2:end-1); % filled holes
   mat = V.T1w.mat * [diag(st) (1 - st(:)); 0 0 0 1];   % (voxels of the subsampled grid)
   [i,j,k] = ndgrid(1:size(Ys,1),1:size(Ys,2),1:size(Ys,3)); z = R.Rigid(3,:) * mat * [i(:) j(:) k(:) ones(numel(i),1)]';
   Ys(z < -78) = false;

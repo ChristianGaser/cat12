@@ -7,7 +7,8 @@ function varargout = cat_io_dcm2bids_pp_rsfmri(action,varargin)
 %  with the parameters of the 
 %  preprocessing level opts.pplevel (see levelParameters in 
 %  cat_io_dcm2bids_pp_anat, i.e. the resolution and settings of SCOPE, and only
-%  the first scan for higher levels, whereas subsets of the volumes were 
+%  the first scan for higher levels, unless all scans are processed by
+%  opts.preprocessing = 2, whereas subsets of the volumes were 
 %  tested but not used, as they bias the connectivity):
 %    (1) realigned images of the QC with its motion parameters (rp_*.txt)
 %    (2) distortion correction by the voxel displacement map of SCOPE of
@@ -50,7 +51,7 @@ function varargout = cat_io_dcm2bids_pp_rsfmri(action,varargin)
 %  catDCM2BIDSrsfmri_mean_<scan>.nii in the space of the scan, e.g. as 
 %  underlay of the network rendering via the coregistration and the 
 %  registration of the session, see cat_io_dcm2bids_render) and copied to 
-%  the BIDS derivatives (the matrix and map only for opts.preprocessing > 1,
+%  the BIDS derivatives (the matrix and map only for opts.output 3 and 5,
 %  otherwise only in the derivatives index of the database), where the 
 %  mean FD and the temporal noise (1/tSNR) are rated in the QC JSON of the
 %  scan in the BIDS derivatives (FDR and TNR, see qualityRatings).
@@ -96,6 +97,7 @@ function processSession(Pdbnii,Vjson,datatype,suffix,BIDSpathd,BIDSfile,opts)
     A.other = ~strcmp(fileparts(fileparts(Pdbnii{A.i})),fileparts(fileparts(Pdbnii{bold(1)}))); 
   end
   p = cat_io_dcm2bids_pp_anat('levelParameters',opts.pplevel);
+  p.onescan = p.onescan && ~(isfield(opts,'preprocessing') && opts.preprocessing > 1); % (all scans, e.g. rescans and tests)
   first = bold(1);                % first scan with at least 100 volumes (for higher levels)
   for i = bold
     d = fieldValue(Vjson{i},'Dimensions',[]); 
@@ -160,15 +162,15 @@ function processScan(i,Pdbnii,Vjson,datatype,suffix,A,BIDSpathd,BIDSfile,opts,co
     J = cat_io_json(Pjson);
   end
 
-  % copy to the BIDS derivatives (the matrix and map for opts.preprocessing
-  % > 1, otherwise only registered in the derivatives index of the 
+  % copy to the BIDS derivatives (the matrix and map for opts.output 3 and
+  % 5, otherwise only registered in the derivatives index of the 
   % database, see registerDerivative in cat_io_dcm2bids_helper)
   bnam = spm_file(BIDSfile,'basename');
   if ~exist(BIDSpathd,'dir'), mkdir(BIDSpathd); end
   copyfile(Pjson,fullfile(BIDSpathd,['catDCM2BIDSrsfmri_' bnam '.json']));
   if exist(Pconn,'file')
     cat_io_dcm2bids_helper('registerDerivative',Pconn,fullfile(BIDSpathd,['catDCM2BIDSrsfmri_conn_' bnam]));
-    if opts.preprocessing > 1
+    if cat_io_dcm2bids_helper('ppExport',opts)
       copyfile(Pconn,fullfile(BIDSpathd,['catDCM2BIDSrsfmri_conn_' bnam '.tsv']));
     end
   end
@@ -177,7 +179,7 @@ function processScan(i,Pdbnii,Vjson,datatype,suffix,A,BIDSpathd,BIDSfile,opts,co
     if ~exist(Pmap,'file'), Pmap = [Pmap '.gz']; end
     if exist(Pmap,'file')
       cat_io_dcm2bids_helper('registerDerivative',Pmap,fullfile(BIDSpathd,['catDCM2BIDSrsfmri_' m{1} '_' bnam]));
-      if opts.preprocessing > 1
+      if cat_io_dcm2bids_helper('ppExport',opts)
         cat_io_dcm2bids_helper('exportNii',Pmap,fullfile(BIDSpathd,['catDCM2BIDSrsfmri_' m{1} '_' bnam]),opts);
       end
     end

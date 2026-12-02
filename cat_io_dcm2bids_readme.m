@@ -301,8 +301,12 @@ function txt = mainText(Poutdir,job)
     catver = 'CAT';
   end
   o = job.opts;
-  set = sprintf('output level %d, anonymization %d, preprocessing %d (level %g), DICOM export %d', ...
-    o.output,o.anonymize,o.preprocessing,o.pplevel,o.dicomexport);
+  outs = {'overview','only JSON','fitting protocols','fitting protocols with preprocessing results', ...
+    'all protocols','all protocols with preprocessing results'}; 
+  pps  = {'none','best scan','all scans'};
+  set = sprintf('output level %d (%s), anonymization %d, preprocessing %d (%s, level %g), DICOM export %d', ...
+    o.output,outs{min(end,max(0,o.output)+1)},o.anonymize,o.preprocessing,pps{min(end,max(0,o.preprocessing)+1)}, ...
+    o.pplevel,o.dicomexport);
   if isfield(job,'dataset') && isfield(job.dataset,'Pprotocoldirs') && ~isempty(char(job.dataset.Pprotocoldirs))
     set = sprintf('%s, protocols %s',set,strjoin(spm_file(cellstr(job.dataset.Pprotocoldirs),'basename'),', '));
   end

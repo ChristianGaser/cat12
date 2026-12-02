@@ -41,7 +41,8 @@ function varargout = cat_io_dcm2bids_pp_anat(action,varargin)
 %    R = cat_io_dcm2bids_pp_anat('coregSessionAffine',Pdbnii,Pdbses,Pt1w,datatype,suffix,label,opts)
 %    R = cat_io_dcm2bids_pp_anat('checkPEreversal',Pdbnii,Vjson,datatype,BIDSpathd,BIDSfile,opts)
 %    i = cat_io_dcm2bids_pp_anat('anatScan',Pdbnii,datatype,suffix)
-%    A = cat_io_dcm2bids_pp_anat('sessionAnat',Pdbnii,datatype,suffix)
+%    i = cat_io_dcm2bids_pp_anat('anatScans',Pdbnii,datatype,suffix)
+%    A = cat_io_dcm2bids_pp_anat('sessionAnat',Pdbnii,datatype,suffix[,i])
 %    L = cat_io_dcm2bids_pp_anat('sampleAnat',V,M,A,Patlas,opts,D)
 %    M = cat_io_dcm2bids_pp_anat('coregImages',Ysrc,Vsrc,Yref,Vref)
 %    [M,Q,D] = cat_io_dcm2bids_pp_anat('coregAnat',Ysrc,Vsrc,A,opts)
@@ -61,7 +62,7 @@ function varargout = cat_io_dcm2bids_pp_anat(action,varargin)
 
   switch action
     case {'anonymize','qcFiles','levelParameters','levelUpdate','levelOutdated','hasT1w','segmentanat','writeSessionAffines','coregSessionAffine','checkPEreversal', ...
-          'anatScan','sessionAnat','sampleAnat','coregImages','coregAnat','toT1w','warpToMNI','headRotation','scopeVDM','unwarpMatrix','atlasTable', ...
+          'anatScan','anatScans','sessionAnat','sampleAnat','coregImages','coregAnat','toT1w','warpToMNI','headRotation','scopeVDM','unwarpMatrix','atlasTable', ...
           'majorTracts','lobeVolumes','atlasMaps','flipTest','flipVerdict'}
       [varargout{1:nargout}] = feval(action,varargin{:});
     otherwise
@@ -346,7 +347,7 @@ function [Pm,Pc0,Pwc1,Pseg] = segmentanat(Pin,datatype,opts)
 
   if ~opts.preprocessing, return; end
 
-  if (strcmp( datatype, 'anat') || opts.preprocessing > 1)
+  if strcmp( datatype, 'anat')
     % RD20261129: CAT-SPM-PVM denoises the input itself (ORNLM, see
     % CATsegment), i.e. opts.denoise (SANLM) is only used for the DWI and the
     % outputs have no prefix (former versions: 'sanlm_' for opts.denoise)
@@ -1332,9 +1333,8 @@ function i = anatScan(Pdbnii,datatype,suffix)
 %  (e.g. a field-map phase image of data without protocol name). Empty
 %  without such scans.
   i = [];
-  for t = {'T1w','UNIT1','T2w','FLAIR','PDw','MP2RAGE'}
-    c = find(strcmp(datatype(:),'anat') & strcmpi(suffix(:),t{1}) & ~cellfun('isempty',Pdbnii(:)));
-    c = c(cellfun(@(P) isMagnitude(P),Pdbnii(c)));
+  for t = anatTypes
+    c = anatCandidates(Pdbnii,datatype,suffix,t{1});
     if isempty(c), continue; end
     q = inf(numel(c),1);
     for k = 1:numel(c) % QC of the (anonymized) image (see cat_io_dcm2bids_qc)
@@ -1353,6 +1353,31 @@ function i = anatScan(Pdbnii,datatype,suffix)
   end
 end
 % =========================================================================
+function i = anatScans(Pdbnii,datatype,suffix)
+%anatScans. Indices of all anatomical scans of a session that can be
+%  segmented (the magnitude images of the types of anatScan, e.g. rescans
+%  and test-retest scans for opts.preprocessing = 2), the scan of anatScan
+%  first (the reference of the session).
+  i = anatScan(Pdbnii,datatype,suffix); 
+  for t = anatTypes
+    c = anatCandidates(Pdbnii,datatype,suffix,t{1});
+    i = [i reshape(setdiff(c,i,'stable'),1,[])]; %#ok<AGROW>
+  end
+end
+% =========================================================================
+function t = anatTypes
+%anatTypes. Suffixes of the anatomical scans that are segmented (in the
+%  order of their priority, see anatScan).
+  t = {'T1w','UNIT1','T2w','FLAIR','PDw','MP2RAGE'};
+end
+% =========================================================================
+function c = anatCandidates(Pdbnii,datatype,suffix,t)
+%anatCandidates. Indices (row) of the anatomical magnitude images of the
+%  suffix t (see anatScan and isMagnitude).
+  c = find(strcmp(datatype(:),'anat') & strcmpi(suffix(:),t) & ~cellfun('isempty',Pdbnii(:)))';
+  c = c(cellfun(@(P) isMagnitude(P),Pdbnii(c)));
+end
+% =========================================================================
 function mag = isMagnitude(Pnii)
 %isMagnitude. False for phase, real, and imaginary images (ImageType of the
 %  sidecar of the image Pnii, true without sidecar).
@@ -1367,15 +1392,17 @@ function mag = isMagnitude(Pnii)
   end
 end
 % =========================================================================
-function A = sessionAnat(Pdbnii,datatype,suffix)
+function A = sessionAnat(Pdbnii,datatype,suffix,i)
 %sessionAnat. Segmentation of the anatomical scan of a session (see
 %  anatScan and segmentanat): bias-corrected image Pm (for the
 %  coregistration), label map Pc0 (CSF 1, GM 2, WM 3), deformation
 %  field Py to MNI space, the segmentation parameters Pseg8 (e.g. the
-%  affine registration), and the index i of the scan. A is empty without
-%  segmentation.
+%  affine registration), and the index i of the scan (optional input, 
+%  e.g. a further scan of anatScans, otherwise the scan of anatScan). A is
+%  empty without segmentation.
   A = struct([]);
-  i = anatScan(Pdbnii,datatype,suffix); if isempty(i), return; end
+  if ~exist('i','var') || isempty(i), i = anatScan(Pdbnii,datatype,suffix); end
+  if isempty(i), return; end
   [pth,nam] = fileparts(regexprep(Pdbnii{i},'\.gz$',''));
   Pseg8 = cat_vol_findfiles(pth,'*_seg8.mat');
   for si = 1:numel(Pseg8) % (with the prefixes of the anonymization and denoising)

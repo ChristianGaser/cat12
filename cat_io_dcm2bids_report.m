@@ -3,7 +3,7 @@ function varargout = cat_io_dcm2bids_report(action,varargin)
 %  The report tables are created from the BIDS directory and its
 %  derivatives (i.e., they can be created again at any time and fit to the
 %  exported data, besides the maps of the sample homogeneity that are used 
-%  from the database if they were not exported, see opts.preprocessing) 
+%  from the database if they were not exported, see opts.output) 
 %  and contain only the BIDS labels of the subjects, i.e.,
 %  they are for sharing and the evaluation by other software (e.g. R):
 %    scans.<fmt>       one row per scan (BIDS image or sidecar) with the
@@ -116,7 +116,7 @@ function S = collectScans(PBIDS,D)
 %  data of the participants and sessions files, the sidecar, and the
 %  derivatives (QC, segmentation, and session registration), where the
 %  maps of the sample homogeneity that were not exported (see 
-%  opts.preprocessing) are used from the database (derivatives index D,
+%  opts.output) are used from the database (derivatives index D,
 %  see derivativeFile).
   S = struct([]);
   if ~exist(PBIDS,'dir'), return; end
@@ -240,7 +240,7 @@ end
 % =========================================================================
 function P = derivativeFile(D,P)
 %derivativeFile. Existing BIDS derivative P, otherwise its database file 
-%  of the derivatives index D (not exported for opts.preprocessing = 1, see
+%  of the derivatives index D (not exported for opts.output 2 and 4, see
 %  registerDerivative in cat_io_dcm2bids_helper), otherwise ''.
   if exist(P,'file'), return; end
   if isKey(D,P), P = D(P); else, P = ''; end

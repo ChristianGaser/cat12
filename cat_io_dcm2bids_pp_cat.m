@@ -10,7 +10,8 @@ function varargout = cat_io_dcm2bids_pp_cat(action,varargin)
 %  the results of former versions are kept (e.g. for pooling studies of
 %  one version):
 %    (1) segmentation of one T1w scan per session (the one with the best
-%        quality rating SQR of its QC, see cat_io_dcm2bids_qc) with the
+%        quality rating SQR of its QC, see cat_io_dcm2bids_qc, or all T1w
+%        scans for opts.preprocessing = 2, e.g. rescans and tests) with the
 %        default CAT settings and surfaces (cat.estwrite), and for subjects
 %        with several sessions the longitudinal pipeline of CAT (cat.long,
 %        derivatives/CAT26_long, see opts.cat.long)
@@ -28,7 +29,7 @@ function varargout = cat_io_dcm2bids_pp_cat(action,varargin)
 %
 %  Actions (see the help of the local functions):
 %    cat_io_dcm2bids_pp_cat('processBIDS',Pbids,opts,nproc)
-%    S = cat_io_dcm2bids_pp_cat('sessionScans',Pbids)
+%    S = cat_io_dcm2bids_pp_cat('sessionScans',Pbids[,allscans])
 %    matlabbatch = cat_io_dcm2bids_pp_cat('segmentBatch',P,long,Pbids,nproc)
 %    matlabbatch = cat_io_dcm2bids_pp_cat('surfaceBatch',Pcentral,opts,nproc)
 %    name = cat_io_dcm2bids_pp_cat('derivativesName',long)
@@ -52,9 +53,9 @@ function processBIDS(Pbids,opts,nproc)
 %  surfaces without resampled thickness (see surfaceBatch), with nproc
 %  parallel CAT processes (0 - in this process).
   fprintf('\nDCM2BIDS - CAT preprocessing (%s).\n',derivativesName(0));
-  S = sessionScans(Pbids);
+  S = sessionScans(Pbids,isfield(opts,'preprocessing') && opts.preprocessing > 1);
   if isempty(S), fprintf('  No T1w scans.\n'); return; end
-  long = arrayfun(@(s) numel(s.scans) > 1,S);
+  long = arrayfun(@(s) numel(unique(s.ses)) > 1,S); % (subjects with several sessions)
   if opts.cat.long == 0, long(:) = false; end
   % (cross-sectional and longitudinal processing of the subjects)
   if opts.cat.long == 2, modes = {{S,0}}; else, modes = {{S(~long),0}}; end
@@ -88,12 +89,15 @@ function processBIDS(Pbids,opts,nproc)
   fprintf('DCM2BIDS - CAT preprocessing done.\n');
 end
 % =========================================================================
-function S = sessionScans(Pbids)
+function S = sessionScans(Pbids,allscans)
 %sessionScans. T1w scans of the BIDS directory Pbids, one per session (the
 %  one with the best quality rating SQR of its QC JSON in the derivatives
-%  of cat_io_dcm2bids, otherwise the first one), as structure of the
-%  subjects with the sessions and scans (cell, sessions in alphabetical
-%  order, i.e. by date for the date labels of cat_io_dcm2bids).
+%  of cat_io_dcm2bids, otherwise the first one, or all scans of the session
+%  for allscans, e.g. rescans and tests, see opts.preprocessing), as structure 
+%  of the subjects with the sessions and scans (cell, sessions in 
+%  alphabetical order, i.e. by date for the date labels of cat_io_dcm2bids,
+%  with one entry of ses per scan).
+  if ~exist('allscans','var'), allscans = false; end
   S = struct('sub',{},'ses',{},'scans',{});
   D = dir(fullfile(Pbids,'sub-*','**','anat','*_T1w.nii*'));
   if isempty(D), return; end
@@ -105,10 +109,12 @@ function S = sessionScans(Pbids)
     S(end+1).sub = su{1}; %#ok<AGROW>
     for se = unique(ses(strcmp(sub,su{1})))'
       Ps = P(strcmp(sub,su{1}) & strcmp(ses,se{1}));
-      if numel(Ps) > 1
+      if numel(Ps) > 1 && ~allscans
         q = cellfun(@(f) qcRating(Pbids,f),Ps); [~,bi] = min(q); Ps = Ps(bi);
       end
-      S(end).ses{end+1} = se{1}; S(end).scans{end+1} = Ps{1};
+      for k = 1:numel(Ps)
+        S(end).ses{end+1} = se{1}; S(end).scans{end+1} = Ps{k};
+      end
     end
   end
 end
