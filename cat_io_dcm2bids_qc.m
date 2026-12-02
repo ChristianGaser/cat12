@@ -451,8 +451,8 @@ function [QR,qcdef] = qualityRating(QM,Pprotocols,type,opts)
 %  definition of the BIDS datatype type (opts.qcdefault.<type>, or .other),
 %  with the [best worst] measure of the marks 1 and 6 (linear, clipped to
 %  0.5-10.5 as in cat_stat_marks) or a single value that has to fit exactly
-%  (mark 1, otherwise 10.5). NaN skips a measure. SQR is the RMS of all 
-%  ratings. qcdef names the used definition.
+%  (mark 1, otherwise 10.5). NaN skips a measure. SQR is the power mean of all 
+%  ratings (see ratingMean in cat_io_dcm2bids_helper). qcdef names the used definition.
   Pqcprotocols = '';
   if ~isempty(Pprotocols), Pqcprotocols = spm_file(Pprotocols,'prefix','qc','ext','.json'); end
   if ~isempty(Pqcprotocols) && exist(Pqcprotocols,'file')
@@ -482,7 +482,7 @@ function [QR,qcdef] = qualityRating(QM,Pprotocols,type,opts)
           QR.(FN{fni})(i) = max(0.5,min(10.5, (QM.(FN{fni})(i) - QCP.(FN{fni})(1) ) / ...
             ( QCP.(FN{fni})(2) - QCP.(FN{fni})(1) ) * 5 + 1));
         end
-        QR.(FN{fni}) = mean( QR.(FN{fni}).^2 )^.5;  
+        QR.(FN{fni}) = cat_io_dcm2bids_helper('ratingMean',QR.(FN{fni})(:),1); % (e.g. of several echoes)
       else
         QR.(FN{fni}) = 10.5 - 9.5*(abs(QM.(FN{fni}) - QCP.(FN{fni})(1))<.001);
       end
@@ -496,7 +496,6 @@ function [QR,qcdef] = qualityRating(QM,Pprotocols,type,opts)
   if isempty(FN)
     QR.SQR = nan;
   else
-    fc = 2;
-    QR.SQR = min(10.5,max(0.5, cat_stat_nanmean( cell2mat(struct2cell(QR0)).^fc ).^(1/fc)));
+    QR.SQR = min(10.5,max(0.5, cat_io_dcm2bids_helper('ratingMean',cell2mat(struct2cell(QR0)),1)));
   end
 end

@@ -14,6 +14,7 @@ function varargout = cat_io_dcm2bids_db(action,varargin)
 %  Actions (see the help of the local functions):
 %    Pdbdir = cat_io_dcm2bids_db('getDBdir',V)
 %    p = cat_io_dcm2bids_db('nameParts',name)
+%    name = cat_io_dcm2bids_db('protocolName',V,fnameparts)
 %    Pjson = cat_io_dcm2bids_db('getDBscanJSONs',Pdir)
 %    V = cat_io_dcm2bids_db('assurePatientDCMfields',V)
 %    id = cat_io_dcm2bids_db('getScanID',V,fnameparts)
@@ -27,7 +28,7 @@ function varargout = cat_io_dcm2bids_db(action,varargin)
 %  See also cat_io_dcm2bids.
 
   switch action
-    case {'getDBdir','nameParts','getDBscanJSONs','assurePatientDCMfields','getScanID', ...
+    case {'getDBdir','nameParts','protocolName','getDBscanJSONs','assurePatientDCMfields','getScanID', ...
           'scanKey','getImportIndex','readImportJSON','writeImportJSON', ...
           'checkGzipi','ignoredDerived'}
       [varargout{1:nargout}] = feval(action,varargin{:});
@@ -55,6 +56,27 @@ function p = nameParts(name)
 %  parts.
   p = strsplit(name,'=','CollapseDelimiters',false); % (empty parts, e.g. without protocol name)
   if numel(p) > 4, p = [p(1) {strjoin(p(2:end-2),'=')} p(end-1:end)]; end
+end
+% =========================================================================
+function name = protocolName(V,fnameparts)
+%protocolName. Protocol name of a scan: the DICOM protocol name of its
+%  dcm2niix file name (fnameparts, see nameParts), or for scans without it
+%  (e.g. data anonymized by Orthanc) the series description, otherwise the
+%  sequence name (SequenceName or PulseSequenceName without '*') with the
+%  prefix "seq-", e.g. seq-tfl3d1_256ns, whose datatype and suffix are
+%  given by the sidecar (see setupDatatype and setupSuffix in
+%  cat_io_dcm2bids_bids).
+  name = fnameparts{2};
+  if ~isempty(name), return; end
+  txt = @(fn) isfield(V,fn) && ~isempty(V.(fn)) && ~strcmp(char(string(V.(fn))),'NA');
+  if txt('SeriesDescription')
+    name = char(V.SeriesDescription);
+  else
+    for fn = {'SequenceName','PulseSequenceName'}
+      if txt(fn{1}), name = ['seq-' regexprep(char(V.(fn{1})),'[^a-zA-Z0-9_+-]','')]; return; end
+    end
+  end
+  name = regexprep(name,'[=*?\[\]/\\:<>|"]','_'); % (separator of the name parts, paths)
 end
 % =========================================================================
 function Pjson = getDBscanJSONs(Pdir)

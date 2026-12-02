@@ -1,0 +1,32 @@
+{
+  "_Description": "Design of the DZPG participant flyer (see cat_io_dcm2bids_participantflyer) by the DZPG corporate design (DZPG-Styleguide 05/2024): house font Sen (SIL Open Font License, see OFL_Sen.txt; Bold for headlines, Regular for text), core colors (violet, blue, orange, purple), additional colors (mint as accent, dark blue, dark lila, carmine), the shapes (outlines of the DZPG shapes in shapes.json), the vertical logo (top right, at least 21.5 mm high), and the claim of each language (GEMEINSAM in capitals and Sen Bold, mehr bewirken and Forschung in Sen Regular, für eine gesunde Psyche in Sen Bold).",
+  "Font": "Sen",
+  "FontFiles": ["Sen-Regular.ttf","Sen-Medium.ttf","Sen-Bold.ttf"],
+  "Colors": {
+    "violet":   [125,120,184],
+    "blue":     [79,143,204],
+    "orange":   [255,150,41],
+    "purple":   [166,54,125],
+    "mint":     [70,190,177],
+    "darkblue": [39,68,147],
+    "darklila": [50,43,102],
+    "carmine":  [168,33,23]
+  },
+  "Logo": "DZPG_logo_vertical.png",
+  "Web": "DZPG_org.png",
+  "Claim": {
+    "de": [
+      {"Text": "GEMEINSAM",      "Bold": 1, "Gap": 0},
+      {"Text": "mehr bewirken",  "Bold": 0, "Gap": 0},
+      {"Text": "Forschung",      "Bold": 0, "Gap": 1},
+      {"Text": "für eine",       "Bold": 1, "Gap": 0},
+      {"Text": "gesunde Psyche", "Bold": 1, "Gap": 0}
+    ],
+    "en": [
+      {"Text": "Better",             "Bold": 0, "Gap": 0},
+      {"Text": "TOGETHER",           "Bold": 1, "Gap": 0},
+      {"Text": "Research",           "Bold": 0, "Gap": 1},
+      {"Text": "for a Healthy Mind", "Bold": 1, "Gap": 0}
+    ]
+  }
+}

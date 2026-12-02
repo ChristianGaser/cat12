@@ -417,7 +417,10 @@ function [match,pname,mismatchstr,Pnfailedid,Pfname,PT] = testProtocols(Pjson,Vj
 %  (see compareProtocol and job.opts.protocol), as well as a direction in
 %  the series name (e.g. PA of "SpinEchoFieldMap_PA") that does not fit to
 %  the direction in the protocol name (e.g. a PA field map that was 
-%  acquired with AP phase encoding is not conform to the AP protocol).
+%  acquired with AP phase encoding is not conform to the AP protocol), and
+%  gradient-echo EPI (Siemens sequence name *epfid*) for DWI protocols 
+%  (datatype directory dwi, e.g. the SBRef of a BOLD scan of anonymized
+%  data without protocol name).
 %  The protocol is selected in two steps to avoid the assignment to another
 %  protocol with more equal fields: the protocols with the same sequence
 %  (PulseSequenceDetails) and key and critical parameters are preferred, 
@@ -550,6 +553,8 @@ function [mismatchcnt,mismatchstr,rankcnt] = rankProtocols(Vjsonn,Vjson,protocol
   rankcnt     = zeros(1,size(protocols,1));
   sdesc = ''; if isfield(Vjson,'SeriesDescription'), sdesc = char(Vjson.SeriesDescription); end
   sdir  = nameDirection([char(Vjson.ProtocolName) ' ' sdesc]);
+  seq   = ''; for fn = {'SequenceName','PulseSequenceName'}, if isfield(Vjson,fn{1}), seq = [seq ' ' char(string(Vjson.(fn{1})))]; end, end %#ok<AGROW>
+  gre   = ~isempty(regexpi(seq,'(^|[\s*])epfid','once')); % gradient-echo EPI (Siemens), e.g. BOLD and its SBRef
   for pri = 1:size(protocols,1)
     [mismatchcnt(pri),mismatchstr{pri},seqdiff,keydiff,~,nna,nmatch] = ...
       compareProtocol(Vjsonn,protocols{pri,3},tol,opts);
@@ -559,6 +564,14 @@ function [mismatchcnt,mismatchstr,rankcnt] = rankProtocols(Vjsonn,Vjson,protocol
     if namediff
       mismatchcnt(pri) = mismatchcnt(pri) + 10;
       mismatchstr{pri}(end+1,:) = {'NameDirection', sdir, pdir};
+      keydiff = true;
+    end
+    % gradient-echo EPI vs. DWI protocol (critical, e.g. the SBRef of a BOLD
+    % scan without PulseSequenceDetails and protocol name of anonymized data)
+    [~,pdt] = fileparts(fileparts(protocols{pri,2})); 
+    if gre && strcmp(pdt,'dwi')
+      mismatchcnt(pri) = mismatchcnt(pri) + 10;
+      mismatchstr{pri}(end+1,:) = {'SequenceName', strtrim(seq), 'DWI'};
       keydiff = true;
     end
     % protocol selection: same sequence and key parameters first, and of

@@ -73,5 +73,17 @@
     "T": "tesla, strength of the magnetic field",
     "LRAPSI": "left, right, anterior (front), posterior (back), superior (top), inferior (bottom)"
   },
-  "Footer": "Automatic report of CAT for the participants of the study {Study} ({Organization}, {Website}). MRI: {Institution}, {Address}. This is not a medical finding. If you have questions, please contact the study team."
+  "Footer": "Automatic report of CAT for the participants of the study {Study} ({Organization}, {Website}). MRI: {Institution}, {Address}. This is not a medical finding. If you have questions, please contact the study team.",
+  "Flyer": {
+    "Greeting": "Dear {Name},",
+    "GreetingAnonymous": "Dear study participant,",
+    "Thanks": "thank you very much for taking part in our study! With your MRI scan you support the research for a healthy mind. In this flyer, we show you images of your brain and some of its measures - to look at and to marvel at.",
+    "SurfaceHead": "Your brain in 3D",
+    "SurfaceText": "The folded surface of your brain is the cerebral cortex. Its thickness (CT) differs between the regions and changes slowly over the lifetime.",
+    "AboutHead": "About this flyer",
+    "About": "The images and values were computed automatically from your MRI data and serve only as an illustration. If you have any questions, please contact the study team.",
+    "CATHead": "About CAT",
+    "CAT": "The images were processed with CAT (Computational Anatomy Toolbox), a free software of the Jena University Hospital that is used worldwide in brain research to analyze MRI images.",
+    "CATWeb": "neuro-jena.github.io/cat"
+  }
 }

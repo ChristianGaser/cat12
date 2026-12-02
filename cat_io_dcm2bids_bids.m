@@ -170,8 +170,12 @@ end
 function datatype = setupDatatype(pro,V)
 %setupDatatype. BIDS datatype of a scan by its protocol name pro, or for
 %  protocol names without this information (e.g. of other vendors or sites)
-%  by its sidecar V (see sidecarDatatype), otherwise other.
+%  and sequence names (seq-*, scans without protocol name, see protocolName
+%  in cat_io_dcm2bids_db) by its sidecar V (see sidecarDatatype), otherwise
+%  other. Tokens after the sequence name are tested (e.g. "func SBRef" of
+%  sbrefOf in cat_io_dcm2bids_process).
   if ~exist('V','var') || ~isstruct(V), V = struct(); end
+  pro = regexprep(pro,'^seq-\S*',''); % (no name tests of sequence names, e.g. b1 of ep_b1000, but of added tokens, e.g. "func SBRef")
   pro = cat_io_strrep(pro,{'_','-'},{'',''}); 
   if cat_io_contains( lower(pro) , {'mpr','mp2r','t1w','t2w','pdw','flair','inv','uni','t1','t2','tse'} ) && ...
     ~cat_io_contains( lower(pro) , {'fmri','rest','bold','func','rmri','dti','dwi','diff','dmri','field'} )
@@ -201,9 +205,12 @@ function datatype = sidecarDatatype(V)
 %sidecarDatatype. BIDS datatype of a scan by its sidecar V (with the image
 %  fields Dimensions and BValues of cat_io_dcm2bids), i.e. for protocol 
 %  names without datatype information: dwi (b-values above 50 s/mm2), fmap
-%  (GRE field maps with EchoTime1/2 or Hz units, EPI with up to 3 volumes,
-%  e.g. spin-echo field maps or b0 images), func (EPI time series or SBRef
-%  in the series description), anat (other images with one volume), or ''
+%  (GRE field maps with EchoTime1/2, Hz units, or a Siemens field-map
+%  sequence fm*, e.g. of the separate echoes of XA data, EPI with up to 3
+%  volumes, e.g. spin-echo field maps or b0 images), dwi (DIFFUSION in the
+%  ImageType and more than 3 volumes, e.g. only b0 images), func (EPI time
+%  series or SBRef in the series description), anat (other images with one
+%  volume), or ''
 %  (e.g. ASL with PERFUSION in the ImageType, or other time series).
   has = @(fn) isfield(V,fn) && ~isempty(V.(fn));
   txt = @(fn) char(strjoin(string(V.(fn)),'\'));
@@ -216,8 +223,11 @@ function datatype = sidecarDatatype(V)
     datatype = ''; % perfusion (not supported)
   elseif has('BValues') && isnumeric(V.BValues) && any(V.BValues(:) > 50)
     datatype = 'dwi';
-  elseif (has('EchoTime1') && has('EchoTime2')) || (has('Units') && strcmpi(txt('Units'),'Hz'))
+  elseif (has('EchoTime1') && has('EchoTime2')) || (has('Units') && strcmpi(txt('Units'),'Hz')) || ...
+      ~isempty(regexp(seq,'(^|[\s*])fm\d','once'))
     datatype = 'fmap';
+  elseif contains(itype,'DIFFUSION') && nv > 3
+    datatype = 'dwi';
   elseif epi && contains(ser,'sbref')
     datatype = 'func';
   elseif epi
@@ -282,8 +292,12 @@ function [suffix,ent,label] = setupSuffix(datatype,pro,V)
 %  e1, AP, inv-1) and without trailing magnitude or phase tokens (e.g. 
 %  "_phase_mag"), i.e. the images of one acquisition (SBRef and bold, 
 %  field-map magnitude and phase, AP and PA, MP2RAGE inversions) get the 
-%  same label (see cat_io_dcm2bids).
+%  same label (see cat_io_dcm2bids). Sequence names (seq-*, see
+%  protocolName in cat_io_dcm2bids_db) are only used for the label (but 
+%  not the added tokens, e.g. "func SBRef" of sbrefOf in 
+%  cat_io_dcm2bids_process). 
   if ~exist('V','var') || ~isstruct(V), V = struct(); end
+  label0 = pro; pro = regexprep(pro,'^seq-\S*',''); % (no name tests of sequence names, but of added tokens, e.g. SBRef)
   ser   = ''; if isfield(V,'SeriesDescription'), ser = char(V.SeriesDescription); end
   itype = {};
   for fn = {'ImageType','ImageTypeText'}
@@ -357,6 +371,9 @@ function [suffix,ent,label] = setupSuffix(datatype,pro,V)
   elseif strcmp( datatype , 'fmap')
     seq = '';
     if isfield(V,'ScanningSequence'), seq = upper(strjoin(cellstr(V.ScanningSequence),'\')); end
+    if isempty(seq) && isfield(V,'SequenceName') % (e.g. XA data without ScanningSequence)
+      if ~isempty(regexpi(char(V.SequenceName),'^\*?ep','once')), seq = 'EP'; end
+    end
     if any(strcmp(strsplit(seq,{'\','_'}),'EP')) || (isempty(seq) && isfield(V,'TotalReadoutTime'))
       % EPI field maps with opposite phase-encoding directions
       suffix  = 'epi';
@@ -389,7 +406,7 @@ function [suffix,ent,label] = setupSuffix(datatype,pro,V)
   % information and without trailing tokens of the image part (e.g. 
   % "_phase_mag" of protocols with magnitude and phase images)
   ent   = entityString(ent);
-  parts = regexp(regexprep(pro,'(?i)(inv)[-_ ](\d)','$1$2'),'[-_ ]+','split');
+  parts = regexp(regexprep(label0,'(?i)(inv)[-_ ](\d)','$1$2'),'[-_ ]+','split');
   parts = parts(~ismember(lower(parts),lower(tok)));
   while numel(parts) > 1 && any(strcmpi(parts{end},{'mag','magnitude','phase','pha','ph'}))
     parts(end) = [];
@@ -700,10 +717,10 @@ function removed = removeSession(Poutdir,BIDSsubdir,sub,ses)
   for P = {fullfile(Pbids,sub,ses), fullfile(Pder,sub,ses)}
     if exist(P{1},'dir'), rmdir(P{1},'s'); end
   end
-  % participant reports of the session (private directory, see
-  % cat_io_dcm2bids_participantreport)
-  D = dir(fullfile(Poutdir,regexprep(BIDSsubdir,'^([^/\\]+)','$1-private'),'participantreports', ...
-    [sub '_' ses '_participantreport_*.pdf']));
+  % participant reports and flyers of the session (private directory with
+  % the subdirectories <layout>-<lang>, see cat_io_dcm2bids_participantreport)
+  D = dir(fullfile(Poutdir,regexprep(BIDSsubdir,'^([^/\\]+)','$1-private'),'participantsreports','**', ...
+    [sub '_' ses '_*.pdf']));
   for di = 1:numel(D), delete(fullfile(D(di).folder,D(di).name)); end
   Psessions = fullfile(Pbids,sub,sprintf('%s_sessions.tsv',sub));
   if exist(Psessions,'file')

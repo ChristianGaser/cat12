@@ -58,7 +58,9 @@ function Psnr = importDICOMheaders(Pdcmdirs, Pmdbdir, Ptmp, opts)
 %  incomplete and not imported (error message), as dcm2niix converts each 
 %  directory separately and does not warn about incomplete series. 
 %  Psnr is the sorted list of the scan directories of all scans of the 
-%  DICOM directories (new and previously imported). 
+%  DICOM directories (new and previously imported). New scans without 
+%  protocol name, study date, or serial number (strongly anonymized data,
+%  see anonymizedFields) give one warning after the import. 
 
   Psnr = {}; nnew = 0; nold = 0; t0 = tic; 
   if isempty(Pdcmdirs), return; end
@@ -76,6 +78,7 @@ function Psnr = importDICOMheaders(Pdcmdirs, Pmdbdir, Ptmp, opts)
   physio = cell(0,1); % physiological recordings (see attachPhysio)
   convert = opts.output > 1; % images of the new scans (see convertImages)
   nread = 0; nchanged = 0;
+  anon  = struct('n',0,'fields',{{}}); % new scans of strongly anonymized data (see anonymizedFields)
 
   spm_progress_bar('init',numel(Pdcmdirs),'DICOM header import','DICOM directories')
   for di = 1:numel(Pdcmdirs)
@@ -152,8 +155,7 @@ function Psnr = importDICOMheaders(Pdcmdirs, Pmdbdir, Ptmp, opts)
       end
       V = cat_io_dcm2bids_db('assurePatientDCMfields',cat_io_json(Pjson{ji})); 
       if opts.ignoreScouts && cat_io_dcm2bids_db('ignoredDerived',V), continue; end % (derived images, see ignoredDerived)
-      V.ProtocolName = fnameparts{2}; 
-      Pdbdirpath = fullfile(Pmdbdir,cat_io_dcm2bids_db('getDBdir',V)); 
+      [Pdbdirpath,V] = dbScanDir(Pmdbdir,V,fnameparts); 
       Pjsondb    = fullfile(Pdbdirpath,spm_file(Pjson{ji},'filename')); 
       scanid     = cat_io_dcm2bids_db('getScanID',V,fnameparts); 
       if any(strcmp(split,scanid)), continue; end
@@ -203,6 +205,7 @@ function Psnr = importDICOMheaders(Pdcmdirs, Pmdbdir, Ptmp, opts)
         copyfile(Pjson{ji}, Pexist); 
         nnew = nnew + new; 
       end
+      if new, anon = anonymizedFields(anon,V,fnameparts); end
       rec(end+1).Pimp = spm_file(Pexist,'prefix','catDCM2BIDSimport_'); %#ok<AGROW>
       rec(end).S      = struct( ...
         'DICOMdirectory',  Pdcmdirs{di}, ...
@@ -242,8 +245,42 @@ function Psnr = importDICOMheaders(Pdcmdirs, Pmdbdir, Ptmp, opts)
   % existing scan directories (without revoked split series)
   Psnr = unique(Psnr);
   Psnr = Psnr( cellfun(@(P) exist(P,'dir') && ~isempty(cat_io_dcm2bids_db('getDBscanJSONs',P)), Psnr) );
-  fprintf('  %d new scans, %d directories read (%d changed), %d directories imported before (DCM2NII %s)\n\n', ...
+  fprintf('  %d new scans, %d directories read (%d changed), %d directories imported before (DCM2NII %s)\n', ...
     nnew, nread, nchanged, nold, char(duration(0,0,round(toc(t0)),'Format','hh:mm:ss')));
+  if anon.n > 0
+    cat_io_cprintf('warn',['  %d of %d new scans without %s (strongly anonymized data?): the subjects, sessions, ' ...
+      'sites, and protocols may be wrong (see FAQ "Import of anonymized data" of the CAT manual).\n'], ...
+      anon.n, nnew, strjoin(unique(anon.fields,'stable'),', '));
+  end
+  fprintf('\n');
+end
+% =========================================================================
+function [Pdbdirpath,V] = dbScanDir(Pmdbdir,V,fnameparts)
+%dbScanDir. Scan directory of the database of the sidecar V with the 
+%  protocol name (see protocolName in cat_io_dcm2bids_db), or for scans 
+%  without DICOM protocol name the existing directory of former versions 
+%  without name (e.g. snr-0011-).
+  V.ProtocolName = cat_io_dcm2bids_db('protocolName',V,fnameparts); 
+  Pdbdirpath = fullfile(Pmdbdir,cat_io_dcm2bids_db('getDBdir',V)); 
+  if ~exist(Pdbdirpath,'dir') && isempty(fnameparts{2})
+    V0 = V; V0.ProtocolName = ''; P0 = fullfile(Pmdbdir,cat_io_dcm2bids_db('getDBdir',V0)); 
+    if exist(P0,'dir'), Pdbdirpath = P0; end
+  end
+end
+% =========================================================================
+function anon = anonymizedFields(anon,V,fnameparts)
+%anonymizedFields. Count of new scans of strongly anonymized data (e.g. by 
+%  Orthanc) for the warning of the import, i.e. without the fields that 
+%  define the protocol (ProtocolName, the series and sequence names are 
+%  used instead, see protocolName in cat_io_dcm2bids_db), session (study
+%  date, see getDBdir in cat_io_dcm2bids_db), or site (DeviceSerialNumber,
+%  see siteRegistry in cat_io_dcm2bids_protocols), with the missing fields.
+  miss = {}; 
+  if isempty(fnameparts{2}), miss{end+1} = 'ProtocolName'; end
+  if isnat(datetime(V.ScanDate)), miss{end+1} = 'StudyDate'; end
+  if strcmp(char(string(V.DeviceSerialNumber)),'NA'), miss{end+1} = 'DeviceSerialNumber'; end
+  if isempty(miss), return; end
+  anon.n = anon.n + 1; anon.fields = [anon.fields miss]; 
 end
 % =========================================================================
 function F = dirFiles(P,flist)
@@ -478,8 +515,7 @@ function msg = convertImages(Psnr, Pmdbdir, Ptmp, opts, Psub, quiet)
         continue
       end
       V = cat_io_dcm2bids_db('assurePatientDCMfields',cat_io_json(Pconv{ci})); 
-      V.ProtocolName = fnameparts{2}; 
-      Pdbdirpath = fullfile(Pmdbdir,cat_io_dcm2bids_db('getDBdir',V)); 
+      Pdbdirpath = dbScanDir(Pmdbdir,V,fnameparts); 
       Pjsondb    = fullfile(Pdbdirpath,[name '.json']); 
       if ~isempty(Psub) && ~any(strcmp(cat_io_dcm2bids_helper('normPath',fileparts(fileparts(Pdbdirpath))),Psub))
         continue % scan of another subject package

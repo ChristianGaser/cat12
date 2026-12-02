@@ -38,12 +38,14 @@ function def = cat_io_dcm2bids_defaults
   def.dataset.phenotypicdict     = {fullfile(Pstudy,'phenotype_dictionary.json')}; % column names and value
                                                % codes of the tables (e.g. gender -> sex, weiblich -> F)
 
-  def.opts.gzipi           = 1;     % internal use of nii.gz (save disk space but maybe a bit slower)
+  def.opts.gzipi            = 1;     % internal use of nii.gz (save disk space but maybe a bit slower)
   def.opts.gzipe            = 1;     % external use of nii.gz (save disk space but nonoptimal for SPM processing)
+  def.opts.ratingpower      = 4;     % power f of the combined ratings, i.e. the power mean mean(QR.^f)^(1/f) of the ratings
+                                     % (e.g. the SQR of the image ratings and the SSR of the setup ratings, 2 - RMS)
   def.opts.tolerance        = 0.5;   % tolerance in percent for numeric MR parameters (only for rounding, as the same
                                      % protocol results in the same values, see testProtocols in cat_io_dcm2bids_protocols)
   def.opts.Pdcm2nii         = '';    % dcm2niix executable ('' - detected if required, see cat_io_dcm2bids_importDCM)
-  def.opts.output           = 2;     % 0-tables only, 1-only json, 2-json+nii of scans with (semi)conform protocol, 3-all
+  def.opts.output           = 3;     % 0-tables only, 1-only json, 2-json+nii of scans with (semi)conform protocol, 3-all
   def.opts.sitelength       = 3;     % letters of the city in the site abbreviation without site dictionary (city, 
                                      % manufacturer, and field strength, e.g. HeiSI30T, see siteRegistry in 
                                      % cat_io_dcm2bids_protocols)
@@ -72,7 +74,7 @@ function def = cat_io_dcm2bids_defaults
                                      % run are added), 2 - only selected (the exports contain only the scans of this run,
                                      % i.e. the directories <BIDS>-selected and catDCM2BIDSdb-dicom-selected are written
                                      % again by each run, whereas the database is always extended)
-  def.opts.hrrealign       = 0;     % highres-realignment for further use? difficult to keep this persistent
+  def.opts.hrrealign        = 0;     % highres-realignment for further use? difficult to keep this persistent
   def.opts.rerun            = 0;     % rerun - overwrite existing
   def.opts.tableformat      = 'csv'; % csv/tsv
   def.opts.reportxlsx       = 'fixed'; % Excel file of the report tables with colored ratings (<BIDSdir>-report/
@@ -94,7 +96,7 @@ function def = cat_io_dcm2bids_defaults
                                      % of anat, DTI of dwi, rs-fMRI measures of func, see cat_io_dcm2bids_pp_anat*), 
                                      % 2 - processing with derivatives (maps), whereas the maps of 1 stay in the 
                                      % database and are used for the renderings and report (derivatives index)
-  def.opts.denoise          = 0;     % denoising (sanlm) of anat before the segmentation and of the DWI volumes 
+  def.opts.denoise          = 0;     % denoising (sanlm) of the DWI volumes (anat: ORNLM within the CAT-SEG-PVM segmentation, RD20261129) 
                                      % before the tensor fit (see cat_io_dcm2bids_pp_dwi)
   def.opts.pplevel          = 4;     % preprocessing level, i.e. accuracy and time of the DTI and rs-fMRI measures 
                                      % (see levelParameters in cat_io_dcm2bids_pp_anat): 0 - high reliability (level 1
@@ -111,18 +113,21 @@ function def = cat_io_dcm2bids_defaults
                                      % DEC (direction-encoded colors), and the normalized FA (wFA, e.g. for voxel-
                                      % based analyses), 2 - also MD, AD, and RD (their white matter values are
                                      % always estimated)
+  % == CAT preprocessing ==
   def.opts.cat.run          = 0;     % CAT preprocessing of one T1w scan per session as final step (see 
                                      % cat_io_dcm2bids_pp_cat): 0 - no, 1 - yes (segmentation with surfaces, further
                                      % surface measures, resampling and smoothing, in derivatives/CAT<main version>, e.g. CAT26)
-  def.opts.cat.long         = 1;     % subjects with several sessions: 0 - cross-sectional, 1 - longitudinal 
+  def.opts.cat.long         = 0;     % subjects with several sessions: 0 - cross-sectional, 1 - longitudinal 
                                      % pipeline (derivatives/CAT<main version>_long), 2 - both
   def.opts.cat.fwhm         = [12 20]; % FWHM in mm of the resampled (32k) thickness and the folding measures
-  def.opts.surf.run         = 0;     % quick surface values of the segmented anatomical scan of each session (see
+  % == Fast surface processing ==
+  def.opts.surf.run         = 1;     % quick surface values of the segmented anatomical scan of each session (see
                                      % cat_io_dcm2bids_pp_surf, regional thickness and intensity independent of CAT)
   def.opts.surf.reduction   = 2;     % surface reduction: 1 - number of faces as CAT, 2-4 - faster (2-4 times less)
   def.opts.surf.res         = 0.8;   % resolution of the thickness estimation in mm (0.8 about 2 times faster than 0.5 as
                                      % CAT with the offset of the resolution corrected, 1.0 shifts the surface to the WM)
   def.opts.surf.reduce      = 32000; % vertices of the saved surfaces (e.g. for the rendering)
+  % == other options ==
   def.opts.ignoreScouts     = 1;     % remove localizer/scouts ASAP (also derived images except the MP2RAGE uniform 
                                      % image and T1 map, and 2D images, see ignoredDerived in cat_io_dcm2bids_db)
   def.opts.protocolsubdirs  = 0;     % use additional sub-directories to separate between protocols
@@ -258,10 +263,12 @@ function def = cat_io_dcm2bids_defaults
 
   % participant report of each session with segmented T1w (see
   % cat_io_dcm2bids_participantreport): illustrated A4 page for the scanned
-  % person, only in <BIDSdir>-private/<BIDSsubdir>/participantreports
-  def.opts.participantreport.run     = 1;      % create the participant reports (after the CAT preprocessing)
-  def.opts.participantreport.variant = 'B';    % layout: 'A' magazine rows, 'B' sidebar, 'C' infographic, 'D' landscape
-  def.opts.participantreport.lang    = {'en','de'}; % languages (one PDF each) of DCM2BIDS/participantreport/<lang>.json
+  % person, only in <BIDSdir>-private/<BIDSsubdir>/participantsreports/<Layout>-<lang>
+  def.opts.participantreport.layout  = 'SF';   % layouts (one PDF each, '' - no report, after the CAT preprocessing):
+                                              % 'M' magazine rows, 'S' sidebar, 'I' infographic, 'L' landscape,
+                                              % 'F' DZPG flyer (folded A4 sheet, see cat_io_dcm2bids_participantflyer)
+  def.opts.participantreport.lang    = {'en','de'}; % languages (one PDF each, 'de-en' - one PDF with both) of
+                                              % DCM2BIDS/participantreport/<lang>.json
                                               % (en, de, es, fr, it, ru, ar, zh, ja; <lang>.json of the study directory
                                               % replaces it)
   def.opts.participantreport.norms   = '';     % reference models (JSON, '' - DCM2BIDS/participantreport/norms.json

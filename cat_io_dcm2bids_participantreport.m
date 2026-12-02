@@ -3,9 +3,11 @@ function varargout = cat_io_dcm2bids_participantreport(action,varargin)
 %  Illustrated A4 report for the scanned person (non-expert readers, not
 %  the researcher or physician) of each session with a segmented T1w,
 %  saved only in the private directory of the BIDS directory
-%    <outdir>/<subdir>/<BIDSdir>-private/<BIDSsubdir>/participantreports/
-%      <sub>_<ses>_participantreport_<lang>.pdf
-%  (opts.participantreport.run, English and German by default) with
+%    <outdir>/<subdir>/<BIDSdir>-private/<BIDSsubdir>/participantsreports/
+%      <Layout>-<lang>/<sub>_<ses>_participantreport_<lang>.pdf
+%  (e.g. Sidebar-en, Flyer-de-en)
+%  for each layout and language of opts.participantreport (layout 'SF' and
+%  languages 'en de' by default, '' for no report) with
 %    header   title, study logo, and identity of the participant (ID, name,
 %             birth date, sex, weight, scan date, and age of the original
 %             DICOM header in the database, i.e. to confirm the person)
@@ -36,11 +38,15 @@ function varargout = cat_io_dcm2bids_participantreport(action,varargin)
 %             only by trained physicians), and privacy (defacing)
 %    footer   disclaimer, study, organization, website, institute, and the
 %             CAT logo
-%  The layout opts.participantreport.variant ('A' magazine rows, 'B'
-%  sidebar, 'C' infographic, 'D' landscape) is drawn as a language-free
-%  base (images, numbers, abbreviations) with the texts of the language
-%  files DCM2BIDS/participantreport/<lang>.json (opts.participantreport.
-%  lang, one PDF each, a <lang>.json of the study directory replaces it,
+%  The layouts opts.participantreport.layout are given by letters (each
+%  one PDF): M (magazine rows), S (sidebar), I (infographic), L
+%  (landscape), and F (DZPG flyer: folded A4 sheet in the DZPG design,
+%  <sub>_<ses>_DZPGflyer_<lang>.pdf, see cat_io_dcm2bids_participantflyer).
+%  The page is drawn as a language-free base (images, numbers,
+%  abbreviations) with the texts of the language files DCM2BIDS/
+%  participantreport/<lang>.json (opts.participantreport.lang, one PDF
+%  each, a combined language such as 'de-en' gives one PDF with the pages
+%  of both languages, a <lang>.json of the study directory replaces it,
 %  missing fields are English), where scripts without reliable PDF fonts
 %  (Arabic, Chinese, Japanese: Render "image") are drawn as Java2D text
 %  images. The design is the study design of the report figure (colormap.
@@ -53,11 +59,13 @@ function varargout = cat_io_dcm2bids_participantreport(action,varargin)
 %  Actions (see the help of the local functions):
 %    Ppdf = cat_io_dcm2bids_participantreport('writeReports',Poutdir,job[,Psub])
 %    Ppdf = cat_io_dcm2bids_participantreport('writeReport',R,Pout,popts,G)
-%    Ppdf = cat_io_dcm2bids_participantreport('demo',Pout[,variants,langs,Pstudy])
+%    Ppdf = cat_io_dcm2bids_participantreport('demo',Pout[,layout,langs,Pstudy])
+%    k    = cat_io_dcm2bids_participantreport('layouts',job)  (letters of the layouts, '' for none)
 %    L    = cat_io_dcm2bids_participantreport('language',lang[,Pstudydir])
 %    R    = cat_io_dcm2bids_participantreport('sessionData',Poutdir,job[,Psub])
 %    I    = cat_io_dcm2bids_participantreport('sessionImages',R,G)
 %    G    = cat_io_dcm2bids_participantreport('designOf',job)
+%    H    = cat_io_dcm2bids_participantreport('helpers')  (components, e.g. of the flyer)
 %
 %  See also cat_io_dcm2bids_reportfig, cat_io_dcm2bids_render, cat_surf_render2.
 % ______________________________________________________________________
@@ -70,10 +78,12 @@ function varargout = cat_io_dcm2bids_participantreport(action,varargin)
 % $Id$
 
   switch action
-    case {'writeReports','writeReport','demo','language','sessionData','designOf'}
+    case {'writeReports','writeReport','demo','layouts','language','sessionData','designOf'}
       [varargout{1:nargout}] = feval(action,varargin{:});
     case 'sessionImages'
       varargout{1} = sessionImages(varargin{:},atlasIds);
+    case 'helpers'
+      varargout{1} = helpers;
     otherwise
       error('cat_io_dcm2bids_participantreport:unknownAction','Unknown action "%s".',action);
   end
@@ -89,12 +99,13 @@ function Ppdf = writeReports(Poutdir,job,Psub)
   if isempty(Psub), fprintf('\nDCM2BIDS - Participant reports.\n'); end
   Ppdf  = {};
   popts = reportOptions(job);
+  if isempty(popts.layout), return; end
   R     = sessionData(Poutdir,job,Psub);
   if isempty(R)
     if isempty(Psub), fprintf('  No sessions with segmented T1w.\n'); end
     return
   end
-  Pout  = fullfile(Poutdir,[job.BIDSdir '-private'],job.BIDSsubdir,'participantreports');
+  Pout  = fullfile(Poutdir,[job.BIDSdir '-private'],job.BIDSsubdir,'participantsreports');
   G     = designOf(job);
   for ri = 1:numel(R)
     try
@@ -107,57 +118,115 @@ end
 % =========================================================================
 function Ppdf = writeReport(R,Pout,popts,G)
 %writeReport. Report PDFs of the session R (see sessionData) for each
-%  variant and language of popts (see reportOptions) with the design G
-%  (see designOf) in the directory Pout as <name>_participantreport_<lang>
-%  .pdf (with _<variant> for several variants), returns the PDF files.
-  if ~exist(Pout,'dir'), mkdir(Pout); end
+%  layout and language of popts (see reportOptions) with the design G (see
+%  designOf) in the subdirectories <Layout>-<lang> of the directory Pout
+%  (long name of the layout, see layoutName, e.g. Sidebar-en), i.e.
+%  <Layout>-<lang>/<name>_participantreport_<lang>.pdf (M, S, I, L) and
+%  Flyer-<lang>/<name>_DZPGflyer_<lang>.pdf (F), where the
+%  languages of a combined language (e.g. 'de-en') are the pages of one
+%  PDF, returns the PDF files.
+  Ppdf = {};
+  if isempty(popts.layout), return; end
   A = atlasIds;
   I = sessionImages(R,G,A);   % (language-free images of all pages)
   M = measureValues(R,I,normModels(popts.norms));
   I.qc = qcRating(R);
-  variants = cellstr(popts.variant); Ppdf = {};
-  for vi = 1:numel(variants)
+  for ki = 1:numel(popts.layout)
+    k = popts.layout(ki);
     for li = 1:numel(popts.lang)
-      L = language(popts.lang{li},popts.studydir);
-      F = newPage(G,L,R,M,I,variants{vi});
-      feval(['variant' upper(variants{vi})],F);
-      P = fullfile(Pout,sprintf('%s_participantreport_%s',R.name,L.Language));
-      if numel(variants) > 1, P = sprintf('%s_%s',P,upper(variants{vi})); end
-      cat_io_dcm2bids_helper('printPDF',F.fh,[P '.pdf']); % (A4 page, see printPDF)
-      close(F.fh); Ppdf{end+1} = [P '.pdf']; %#ok<AGROW>
-      fprintf('  Participant report: %s\n',Ppdf{end});
+      langs = strsplit(popts.lang{li},'-');
+      Pdir  = fullfile(Pout,[layoutName(k) '-' popts.lang{li}]);
+      if ~exist(Pdir,'dir'), mkdir(Pdir); end
+      if k == 'F', P = fullfile(Pdir,sprintf('%s_DZPGflyer_%s.pdf',R.name,popts.lang{li}));
+      else,        P = fullfile(Pdir,sprintf('%s_participantreport_%s.pdf',R.name,popts.lang{li}));
+      end
+      try
+        for lj = 1:numel(langs)
+          L = language(langs{lj},popts.studydir);
+          if k == 'F' % (folded A4 sheet, see cat_io_dcm2bids_participantflyer)
+            cat_io_dcm2bids_participantflyer('writeFlyer',R,I,M,G,L,P,lj > 1);
+          else
+            F = newPage(G,L,R,M,I,k); feval(['layout' k],F);
+            cat_io_dcm2bids_helper('printPDF',F.fh,P,lj > 1); close(F.fh); % (A4 page, see printPDF)
+          end
+        end
+        Ppdf{end+1} = P; %#ok<AGROW>
+        fprintf('  Participant %s: %s\n',pick(k == 'F','flyer','report'),P);
+      catch e
+        cat_io_cprintf('err','  Participant report %s-%s of %s failed: %s (%s, line %d)\n', ...
+          k,popts.lang{li},R.name,e.message,e.stack(1).name,e.stack(1).line);
+      end
     end
   end
 end
 % =========================================================================
-function Ppdf = demo(Pout,variants,langs,Pstudy)
+function Ppdf = demo(Pout,layout,langs,Pstudy)
 %demo. Participant reports of the CAT templates with placeholder identity
 %  and values (see demoSession) for the selection of the layout and the
-%  test of the languages: variants ('A' to 'D', default all), languages
-%  (default {'en'}), and study JSON of the design (default DZPG), in Pout.
+%  test of the languages: layouts (letters, see layouts, default 'MSILF'),
+%  languages (default {'en'}, e.g. {'en','de-en'}), and the study JSON of
+%  the design (default DZPG), in Pout.
   Pcat = fileparts(mfilename('fullpath'));
-  if nargin < 2 || isempty(variants), variants = {'A','B','C','D'}; end
+  if nargin < 2 || isempty(layout), layout = 'MSILF'; end
   if nargin < 3 || isempty(langs), langs = {'en'}; end
   if nargin < 4 || isempty(Pstudy), Pstudy = fullfile(Pcat,'DCM2BIDS','studies','DZPG','study.json'); end
-  job   = struct('subdir','DEMO','dataset',struct('study',Pstudy),'opts',struct());
-  popts = reportOptions(job); popts.variant = cellstr(variants); popts.lang = cellstr(langs);
+  job   = struct('subdir','DEMO','dataset',struct('study',Pstudy), ...
+    'opts',struct('participantreport',struct('layout',char(layout),'lang',{cellstr(langs)})));
+  popts = reportOptions(job);
   Ppdf  = writeReport(demoSession,Pout,popts,designOf(job));
+end
+% =========================================================================
+function s = layoutName(k)
+%layoutName. Long name of the layout letter k (directory of the reports).
+  s = struct('M','Magazine','S','Sidebar','I','Infographic','L','Landscape','F','Flyer'); s = s.(k);
 end
 % =========================================================================
 function popts = reportOptions(job)
 %reportOptions. Options of the report (job.opts.participantreport, see
-%  cat_io_dcm2bids_defaults): variant, languages, reference models (''
-%  for DCM2BIDS/participantreport/norms.json), and the study directory
-%  (directory of the study JSON, for the language files).
-  popts = struct('variant','B','lang',{{'en','de'}},'norms','','studydir','');
+%  cat_io_dcm2bids_defaults): layouts (letters, see layouts), languages
+%  (separate PDFs, 'de-en' for one PDF with the German and English pages),
+%  reference models ('' for DCM2BIDS/participantreport/norms.json), and
+%  the study directory (directory of the study JSON, for the language
+%  files).
+  popts = struct('layout','SF','lang',{{'en','de'}},'norms','','studydir','');
   if isfield(job,'opts') && isfield(job.opts,'participantreport')
     for fn = fieldnames(job.opts.participantreport)', popts.(fn{1}) = job.opts.participantreport.(fn{1}); end
   end
-  if ischar(popts.lang), popts.lang = regexp(strtrim(popts.lang),'[\s,;]+','split'); end % (GUI: "en de")
-  popts.lang = cellstr(popts.lang);
+  popts.layout = layouts(job);
+  if ischar(popts.lang), popts.lang = regexp(strtrim(popts.lang),'[\s,;]+','split'); end % (GUI: "en de-en")
+  popts.lang = regexprep(lower(strtrim(cellstr(popts.lang))),'-+','-');
+  popts.lang = popts.lang(~cellfun('isempty',popts.lang));
+  [~,ui] = unique(popts.lang,'stable'); popts.lang = popts.lang(sort(ui));
   if isfield(job,'dataset') && isfield(job.dataset,'study') && ~isempty(job.dataset.study)
     popts.studydir = fileparts(char(job.dataset.study));
   end
+end
+% =========================================================================
+function k = layouts(job)
+%layouts. Letters of the report layouts of the job (opts.participantreport
+%  .layout): M (magazine rows), S (sidebar), I (infographic), L
+%  (landscape), and F (DZPG flyer), each once in the given order (case,
+%  spaces, commas, and hyphens are ignored), '' for no report. Unknown
+%  letters give the default 'SF' (with a warning). The former fields
+%  (run, variant 'A' to 'D', flyer) are converted.
+  def = 'SF'; k = def;
+  if ~isfield(job,'opts') || ~isfield(job.opts,'participantreport'), return; end
+  o = job.opts.participantreport;
+  if isfield(o,'layout')
+    k = o.layout; if iscell(k), k = [k{:}]; end
+  elseif isfield(o,'run') || isfield(o,'variant') || isfield(o,'flyer') % (former options)
+    k = 'S';
+    if isfield(o,'variant'), if iscell(o.variant), k = [o.variant{:}]; else, k = o.variant; end, end
+    if isfield(o,'flyer') && o.flyer, k = [k 'F']; end
+    if isfield(o,'run') && ~o.run, k = ''; end
+  end
+  k = upper(regexprep(char(k),'[\s,;\-_]',''));
+  k(k == 'A') = 'M'; k(k == 'B') = 'S'; k(k == 'C') = 'I'; k(k == 'D') = 'L'; % (former letters)
+  if any(~ismember(k,'MSILF'))
+    cat_io_cprintf('warn','  Participant report: unknown layout "%s" (M, S, I, L, F), the default "%s" is used.\n',k,def);
+    k = def;
+  end
+  [~,ui] = unique(k,'stable'); k = k(sort(ui));
 end
 % =========================================================================
 function G = designOf(job)
@@ -736,15 +805,15 @@ end
 % =========================================================================
 % page
 % =========================================================================
-function F = newPage(G,L,R,M,I,variant)
-%newPage. Figure of the A4 page (landscape for variant D) with a page
+function F = newPage(G,L,R,M,I,layout)
+%newPage. Figure of the A4 page (landscape for the layout L) with a page
 %  axes in cm (origin top-left) and the texts of the identity.
-  if strcmpi(variant,'D'), pw = 29.7; ph = 21; else, pw = 21; ph = 29.7; end
+  if strcmpi(layout,'L'), pw = 29.7; ph = 21; else, pw = 21; ph = 29.7; end
   fh = figure('Visible','off','Color','w','Units','centimeters','Position',[1 1 pw ph],'InvertHardcopy','off', ...
     'PaperUnits','centimeters','PaperSize',[pw ph],'PaperPosition',[0 0 pw ph]);
   ax = axes(fh,'Units','normalized','Position',[0 0 1 1],'XLim',[0 pw],'YLim',[0 ph],'YDir','reverse','Visible','off');
   hold(ax,'on'); rectangle(ax,'Position',[0 0 pw ph],'FaceColor','w','EdgeColor','none'); % (full page in the export)
-  F = G; F.fh = fh; F.ax = ax; F.pw = pw; F.ph = ph; F.m = 1.2; F.L = L; F.M = M; F.I = I; F.R = R; F.variant = upper(variant);
+  F = G; F.fh = fh; F.ax = ax; F.pw = pw; F.ph = ph; F.m = 1.2; F.L = L; F.M = M; F.I = I; F.R = R; F.layout = upper(layout);
   F.font = L.Font; F.rtl = strcmp(L.Direction,'rtl'); F.img = strcmp(L.Render,'image');
   F.jfont = javaFont(L.ImageFont); F.dpi = 400; F.wcache = containers.Map();
   sx = ''; if isfield(L.Sex,upper(R.id.Sex)), sx = L.Sex.(upper(R.id.Sex)); end
@@ -756,10 +825,10 @@ function F = newPage(G,L,R,M,I,variant)
   if isempty(F.study.Institution) && isempty(F.study.Address), F.study.Institution = 'n/a'; end
 end
 % =========================================================================
-% variants
+% layouts
 % =========================================================================
-function variantA(F)
-%variantA. Magazine rows (3 columns): brain and scanner text, scanner
+function layoutM(F)
+%layoutM. Magazine rows (3 columns): brain and scanner text, scanner
 %  illustration and images text, and the notes (the abbreviations are
 %  defined in the texts), the large surface with its caption and the mean
 %  thickness, the slices in a row with the QC rating, and the four band
@@ -791,8 +860,8 @@ function variantA(F)
   fits(F,max(yc,y + hs + 0.35),ys);
 end
 % -------------------------------------------------------------------------
-function variantB(F)
-%variantB. Sidebar (4 columns): the whole text in the first column (with
+function layoutS(F)
+%layoutS. Sidebar (4 columns): the whole text in the first column (with
 %  the scanner and the abbreviations), and the surface, slices, band
 %  plots, the table of the values (with the QC rating and the caption of
 %  the band plots), and the notes in the other three.
@@ -815,8 +884,8 @@ function variantB(F)
   fits(F,max(yt,y + 6.5),yn - 0.3);
 end
 % -------------------------------------------------------------------------
-function variantC(F)
-%variantC. Infographic: colored header band and numbered steps that
+function layoutI(F)
+%layoutI. Infographic: colored header band and numbered steps that
 %  alternate between text and images, i.e. (1) brain text with the slices
 %  (large sagittal) and the QC rating, (2) scanner text with the large
 %  surface and callouts, and (3) measures with tiles of large numbers and
@@ -845,8 +914,8 @@ function variantC(F)
   fits(F,max(y3,para(F,cx(1),y + 5.65,w2,F.L.Captions.Norms,8)),yb - 0.3);
 end
 % -------------------------------------------------------------------------
-function variantD(F)
-%variantD. Landscape (4 columns): one column per element, i.e. text,
+function layoutL(F)
+%layoutL. Landscape (4 columns): one column per element, i.e. text,
 %  slices with the scanner, surface with the table of the values (with
 %  the QC rating), and band plots, with the notes in three columns at the
 %  bottom.
@@ -871,7 +940,7 @@ function fits(F,y,yb)
 %fits. Warning if the content (bottom y, with the gap below the last
 %  paragraph) overlaps the next element (top yb, e.g. the footer).
   if y > yb + 0.3
-    cat_io_cprintf('warn','  Participant report (%s, %s): content overlaps by %0.1f cm.\n',F.variant,F.L.Language,y - yb);
+    cat_io_cprintf('warn','  Participant report (%s, %s): content overlaps by %0.1f cm.\n',F.layout,F.L.Language,y - yb);
   end
 end
 % =========================================================================
@@ -951,13 +1020,10 @@ function y = idrow(F,r,bg)
 end
 % -------------------------------------------------------------------------
 function y0 = bottom(F)
-%bottom. Footer of all variants: disclaimer (bold), study, organization,
+%bottom. Footer of all layouts: disclaimer (bold), study, organization,
 %  website, and institute, and the CAT logo (bottom right), returns the y
 %  above the footer.
-  s = F.L.Footer;
-  for fn = fieldnames(F.study)', s = strrep(s,['{' fn{1} '}'],F.study.(fn{1})); end
-  s  = regexprep(regexprep(regexprep(s,'\(\s*,\s*','('),'\s*,\s*([\)\.])','$1'),'\s*\(\s*\)',''); % (empty fields)
-  s  = sprintf('%s %s, %s.',s,cat_version,char(datetime('now','Format','yyyy-MM-dd')));
+  s  = footerText(F);
   lw = 1.75; w = F.pw - 2*F.m - lw - 0.4;
   hd = para(F,0,0,w,F.L.Intro.Disclaimer,6.5,'fw','bold','gap',0.04,'draw',false);
   hf = para(F,0,0,w,s,6,'gap',0,'draw',false);
@@ -967,6 +1033,16 @@ function y0 = bottom(F)
   para(F,F.m,y,w,s,6,'col',F.fgl);
   logo(F,F.Pcat,[F.pw - F.m - lw yf + 0.14 lw 0.85],'right',F.bg);
   y0 = yf - 0.3;
+end
+% -------------------------------------------------------------------------
+function s = footerText(F)
+%footerText. Text of the footer (language file with the study, the
+%  organization, the website, and the institute, without empty fields) with
+%  the CAT version and the date.
+  s = F.L.Footer;
+  for fn = fieldnames(F.study)', s = strrep(s,['{' fn{1} '}'],F.study.(fn{1})); end
+  s = regexprep(regexprep(regexprep(s,'\(\s*,\s*','('),'\s*,\s*([\)\.])','$1'),'\s*\(\s*\)',''); % (empty fields)
+  s = sprintf('%s %s, %s.',s,cat_version,char(datetime('now','Format','yyyy-MM-dd')));
 end
 % -------------------------------------------------------------------------
 function y = notes(F,x,y,w,ncol,bg,draw)
@@ -1022,15 +1098,17 @@ function k = glossKeys(F,long)
   if ~F.I.hasdec, k = setdiff(k,{'DEC'},'stable'); end
 end
 % -------------------------------------------------------------------------
-function y = glossary(F,x,y,w,keys,sz,bg)
+function y = glossary(F,x,y,w,keys,sz,bg,draw)
 %glossary. Abbreviations of the base layer with the definitions of the
-%  language file (on the background bg), returns the y below.
+%  language file (on the background bg), returns the y below (without
+%  drawing for draw = false, e.g. for the height).
   if nargin < 7, bg = F.bg; end
-  y = para(F,x,y,w,F.L.Labels.Abbreviations,sz + 1,'fw','bold','col',F.acc,'gap',0.05,'bg',bg);
+  if nargin < 8, draw = true; end
+  y = para(F,x,y,w,F.L.Labels.Abbreviations,sz + 1,'fw','bold','col',F.acc,'gap',0.05,'bg',bg,'draw',draw);
   kw = 0.95;
   for ki = 1:numel(keys)
-    text(F.ax,x,y,keys{ki},'FontName','Helvetica','FontSize',sz,'FontWeight','bold','Color',F.fg,'VerticalAlignment','top');
-    y = para(F,x + kw,y,w - kw,F.L.Abbreviations.(keys{ki}),sz,'gap',0.06,'col',F.fg,'bg',bg);
+    if draw, text(F.ax,x,y,keys{ki},'FontName','Helvetica','FontSize',sz,'FontWeight','bold','Color',F.fg,'VerticalAlignment','top'); end
+    y = para(F,x + kw,y,w - kw,F.L.Abbreviations.(keys{ki}),sz,'gap',0.06,'col',F.fg,'bg',bg,'draw',draw);
   end
 end
 % -------------------------------------------------------------------------
@@ -1075,7 +1153,7 @@ function y = valuesTable(F,x,y,w)
 end
 % -------------------------------------------------------------------------
 function badge(F,x,y,n)
-%badge. Numbered circle of a step (variant C).
+%badge. Numbered circle of a step (layout I).
   rectangle(F.ax,'Position',[x y 0.55 0.55],'Curvature',[1 1],'FaceColor',F.acc,'EdgeColor','none');
   text(F.ax,x + 0.275,y + 0.29,sprintf('%d',n),'FontName','Helvetica','FontSize',10,'FontWeight','bold','Color','w', ...
     'HorizontalAlignment','center','VerticalAlignment','middle');
@@ -1225,7 +1303,7 @@ end
 % -------------------------------------------------------------------------
 function tile(F,r,i)
 %tile. Large number of a measure with its percentile and a small band
-%  plot (variant C).
+%  plot (layout I).
   M = F.M(i);
   rectangle(F.ax,'Position',r,'Curvature',[0.08 0.12],'FaceColor',F.bgl,'EdgeColor','none');
   text(F.ax,r(1) + 0.25,r(2) + 0.2,M.name,'FontName','Helvetica','FontSize',8,'FontWeight','bold','Color',F.acc,'VerticalAlignment','top');
@@ -1392,6 +1470,17 @@ end
 % =========================================================================
 % helpers
 % =========================================================================
+function H = helpers
+%helpers. Handles of the components of the report for other layouts (e.g.
+%  the DZPG flyer, see cat_io_dcm2bids_participantflyer).
+  H = struct('newPage',@newPage,'para',@para,'ltext',@ltext,'placeImage',@placeImage,'rax',@rax,'mix',@mix, ...
+    'logo',@logo,'idcard',@idcard,'intro',@intro,'notes',@notes,'glossary',@glossary,'glossKeys',@glossKeys, ...
+    'slices',@slices,'sliceCaption',@sliceCaption,'surfPanel',@surfPanel,'surfCaption',@surfCaption, ...
+    'colorbarCT',@colorbarCT,'bandPlot',@bandPlot,'valuesTable',@valuesTable,'bigValue',@bigValue, ...
+    'qcBadge',@qcBadge,'scannerIcon',@scannerIcon,'footerText',@footerText,'fits',@fits, ...
+    'loadVolumes',@loadVolumes,'sampleAt',@sampleAt);
+end
+% -------------------------------------------------------------------------
 function ax = rax(F,r)
 %rax. Axes at the rectangle r = [x y w h] in cm from the top-left corner.
   ax = axes(F.fh,'Units','centimeters','Position',[r(1) F.ph - r(2) - r(4) r(3) r(4)]); hold(ax,'on');

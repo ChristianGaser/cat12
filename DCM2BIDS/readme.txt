@@ -193,11 +193,16 @@ the scanned person of each session with segmented T1w (identity to confirm,
 short introduction, T1w slices with DEC map and lobes, brain surface with
 thickness in the transparent head, four measures with reference bands, the
 quality rating, notes on image quality, individuality, and privacy, and a
-disclaimer), saved only in <BIDS>-private/<BIDS>/participantreports. It
-uses the design of the study (colormap.json: colors, study logo), the Name
-and the first link of the study JSON (organization and website), and the
-institute of the DICOM header. Layouts: A (magazine rows), B (sidebar), C
-(infographic), D (landscape).
+disclaimer), saved only in <BIDS>-private/<BIDS>/participantsreports/
+<Layout>-<lang> (e.g. Sidebar-en, Flyer-de-en). It uses the design of the
+study (colormap.json: colors, study logo), the Name and the first link of
+the study JSON (organization and website), and the institute of the DICOM
+header. The layouts are given
+by letters, one PDF each ("SF" by default, empty for no report, unknown
+letters give the default): M (magazine rows), S (sidebar), I (infographic),
+L (landscape), and F (DZPG flyer, folded A4 sheet with duplex printing
+flipped on the short edge). The languages give one PDF each ("en de"), or
+one PDF with the pages of several languages ("de-en").
 
   <lang>.json     texts of a language (en, de, es, fr, it, ru, ar, zh, ja;
                   only en is checked, the others are drafts for native
@@ -211,7 +216,7 @@ institute of the DICOM header. Layouts: A (magazine rows), B (sidebar), C
 
 The layouts can be tested without data on the CAT templates:
 
-  cat_io_dcm2bids_participantreport('demo',Pout,{'A','B','C','D'},{'en','de'});
+  cat_io_dcm2bids_participantreport('demo',Pout,'MSILF',{'en','de-en'});
 
 
 dcm2niix/

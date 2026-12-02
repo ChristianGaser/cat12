@@ -16,7 +16,7 @@ function varargout = cat_io_dcm2bids_report(action,varargin)
 %                      (opts.scantypes) with type-specific results (e.g. the
 %                      tissue volumes of the segmentation of anatomical scans)
 %    sessions.<fmt>    one row per session (for the PI) with the combined
-%                      ratings (protocol: worst PFR, quality: RMS of the best
+%                      ratings (protocol: worst PFR, quality: power mean of the best
 %                      SQR of each scan type, orientation: SOR, worst coverage
 %                      and reversal rating), the number of scans and ratings
 %                      of the typical scan types, the tissue volumes of the
@@ -260,7 +260,7 @@ function writeRegionTables(Preg,S,fmt)
       {'scan of the session (BIDS name without subject and session)', ...
        ['region of the lotter2025 atlas of CAT (FreeSurfer Desikan-Killiany and aseg labels of the MNI template, ' ...
         'l/r/b for left/right/both hemispheres and the abbreviation of the region)'],'name of the region', ...
-       'gray matter volume in ml (native space, SPM segmentation, n/a for regions without this tissue)', ...
+       'gray matter volume in ml (native space, CAT-SEG-PVM segmentation, n/a for regions without this tissue)', ...
        'white matter volume in ml','cerebrospinal fluid volume in ml'}
     'dwi',  'regional_dwi',  {'scan','region','name','FA','MD','voxels'}, ...
       {'scan of the session (BIDS name without subject and session)', ...
@@ -344,13 +344,13 @@ function E = sessionRecords(S,types,tnam)
     e  = struct('dataset',Sk(1).dataset,'participant_id',Sk(1).participant_id, ...
       'session_id',Sk(1).session_id,'site',Sk(1).site,'age',Sk(1).age,'sex',Sk(1).sex, ...
       'scans',numel(Sk));
-    % combined ratings: worst protocol fit, RMS of the best quality of each
+    % combined ratings: worst protocol fit, power mean of the best quality of each
     % scan type, session orientation, worst coverage and reversal
     e.PFR = maxValue([Sk.PFR]);
     [ut,~,ti] = unique({Sk.type}); best = nan(1,numel(ut));
     for uj = 1:numel(ut), best(uj) = minValue([Sk(ti==uj).SQR]); end
     best = best(~isnan(best));
-    if isempty(best), e.SQR = nan; else, e.SQR = sqrt(mean(best.^2)); end
+    e.SQR = cat_io_dcm2bids_helper('ratingMean',best); % (NaN without rating)
     e.SOR = minValue([Sk.SOR]);
     e.BBR = maxValue([Sk.BBR]);
     e.PRR = maxValue([Sk.PRR]);
@@ -491,7 +491,7 @@ function [cols,desc] = scanColumns(type)
     'PFM'                 'protocol fit measure: weighted number of deviations from the closest protocol'
     'PFR'                 'protocol fit rating (marks 0.5-10.5, conform < 1.5, nonconform > 4.5)'
     'protocol_deviations' 'deviations from the closest protocol: field: scan value (protocol value)'
-    'SQR'                 'overall quality rating of the scan (marks 0.5-10.5, RMS of the QC ratings)'
+    'SQR'                 'overall quality rating of the scan (marks 0.5-10.5, power mean of the QC ratings)'
     'BSM'                 'rating of the between scan motion (marks)'
     'WSM'                 'rating of the within scan (slice) motion (marks)'
     'ISR'                 'rating of the inhomogeneity to signal ratio (marks)'
@@ -532,7 +532,7 @@ function [cols,desc] = scanColumns(type)
     };
   if strncmp(type,'anat/',5)
     C = [C; {
-      'TIV'    'total intracranial volume in ml (SPM segmentation)'
+      'TIV'    'total intracranial volume in ml (CAT-SEG-PVM segmentation)'
       'GMV'    'gray matter volume in ml'
       'WMV'    'white matter volume in ml'
       'CSFV'   'cerebrospinal fluid volume in ml'
@@ -589,7 +589,7 @@ function [cols,desc] = sessionColumns(types,tnam)
     'sex'            'sex of the participant (M, F, O)'
     'scans'          'number of scans of the session'
     'PFR'            'combined protocol fit rating: worst PFR of the scans (marks 0.5-10.5)'
-    'SQR'            'combined quality rating: RMS of the best SQR of each scan type (marks)'
+    'SQR'            'combined quality rating: power mean of the best SQR of each scan type (marks)'
     'SOR'            'session orientation rating (marks)'
     'BBR'            'worst brain coverage rating of the scans (marks)'
     'PRR'            'worst phase-encoding reversal rating of the scans (marks)'
@@ -690,8 +690,9 @@ function writeWorkbook(P,X,mode)
 %  report figure (mode 'fixed', see opts.reportxlsx) or as color scale
 %  (mode 'scale', conditional formatting, e.g. of Google Sheets), the
 %  colors of the protocol status and of the sites (color column of the
-%  project table), and empty cells for missing values (mode 'none' - no
-%  file).
+%  project table), empty cells for missing values, and a last sheet with
+%  the abbreviations of the tables and renderings (see abbreviations;
+%  mode 'none' - no file).
   if exist(P,'file'), delete(P); end
   if ~ismember(mode,{'fixed','scale'}), return; end
   stat = {'conform','semiconform','nonconform'; '1','3','5.5'}; % ratings of the status colors (as the report figure)
@@ -710,7 +711,9 @@ function writeWorkbook(P,X,mode)
       end
     end
   end
-  opt = struct('sheet',{X.name},'colorscale',cellfun(@(c) struct('cols',{c},'map','marks'),{X.marks},'UniformOutput',false), ...
+  % abbreviations of the tables and renderings (last sheet)
+  C{end+1} = abbreviations; 
+  opt = struct('sheet',[{X.name} {'abbreviations'}],'colorscale',[cellfun(@(c) struct('cols',{c},'map','marks'),{X.marks},'UniformOutput',false) {[]}], ...
     'colormode',mode);
   try
     cat_io_xls(P,C,opt);
@@ -718,6 +721,73 @@ function writeWorkbook(P,X,mode)
   catch e
     cat_io_cprintf('err','  Report Excel file not written (%s).\n',e.message);
   end
+end
+% =========================================================================
+function A = abbreviations
+%abbreviations. Table of the abbreviations of the report tables and the
+%  renderings (sheet of the Excel file, see writeWorkbook): abbreviation,
+%  description, and context.
+  A = {
+    'marks'  'ratings as school marks from 0.5 (best) to 10.5 (worst): 1 very good, 2 good, 3 satisfactory, 4 sufficient, 5 critical, 6 unacceptable' 'ratings'
+    'SQR'    'scan quality rating: power mean of the image quality ratings (BSM, WSM, ISR, NSR, RES)' 'ratings, renderings (IQ)'
+    'BSM'    'between scan motion (rating; _value: average correction of the realignment)' 'ratings, renderings (IQ)'
+    'WSM'    'within scan (slice) motion (rating; _value: measure)' 'ratings, renderings (IQ)'
+    'ISR'    'inhomogeneity to signal ratio (rating; _value: measure)' 'ratings, renderings (IQ)'
+    'NSR'    'noise to signal ratio (rating; _value: measure)' 'ratings, renderings (IQ)'
+    'RES'    'resolution rating (_value: RMS of the voxel size in mm)' 'ratings, renderings (IQ)'
+    'IQ'     'image quality: the single image quality ratings [in brackets] and their SQR' 'renderings'
+    'OQ'     'other quality ratings: session orientation (SOR), coverage (BBR), phase-encoding reversal (PRR); MNI: image in template space' 'renderings'
+    'PFM'    'protocol fit measure: weighted number of deviations from the closest protocol' 'protocols'
+    'PFR'    'protocol fit rating (conform < 1.5, nonconform > 4.5)' 'protocols, renderings (header)'
+    'PCP'    'protocol conformity percentage: percentage of protocol conform scans' 'project'
+    'BBM'    'brain coverage: missing coverage in percent of the expected coverage' 'ratings'
+    'BBR'    'brain coverage rating' 'ratings, renderings (OQ)'
+    'PRM'    'phase-encoding reversal measure: correlation with the scan of opposite phase-encoding direction' 'ratings'
+    'PRR'    'phase-encoding reversal rating' 'ratings, renderings (OQ)'
+    'OTM'    'origin offset of the session to MNI (RMSE in mm)' 'session orientation'
+    'ORM'    'rotation of the session to MNI (RMSE in degree)' 'session orientation'
+    'OTR'    'origin offset rating of the session' 'session orientation'
+    'ORR'    'rotation rating of the session' 'session orientation'
+    'SOR'    'session orientation rating (OTR and ORR)' 'session orientation, renderings (OQ)'
+    'FDR'    'rating of the mean framewise displacement (rs-fMRI, not part of the SQR)' 'func'
+    'TNR'    'rating of the temporal noise 1/tSNR (rs-fMRI, not part of the SQR)' 'func'
+    'QMZ'    'sample homogeneity: quartic mean Z-score (high values: atypical map or connectivity)' 'sessions'
+    'z'      'z-score of the robust age/sex model of the sample (suffix _z); Fisher z of correlations (connectivity)' 'sessions, func'
+    'n'      'number of scans (suffix _n)' 'sessions'
+    'TR'     'repetition time' 'acquisition'
+    'TE'     'echo time' 'acquisition'
+    'TI'     'inversion time' 'acquisition'
+    'FA'     'flip angle (acquisition columns); fractional anisotropy (DTI, e.g. FA_WM)' 'acquisition, dwi'
+    'MB'     'multiband acceleration factor' 'acquisition'
+    'dim'    'image matrix (x, y, z; renderings: x*y*z[*volumes[*further dimensions]])' 'image'
+    'vox'    'voxel size in mm' 'image'
+    'SBRef'  'single-band reference image of a multiband BOLD or DWI scan' 'func, dwi'
+    'AP/PA'  'phase-encoding direction anterior-posterior / posterior-anterior' 'fmap, func, dwi'
+    'TIV'    'total intracranial volume in ml' 'anat'
+    'GMV'    'gray matter volume in ml (rGMV: relative to the TIV, aGMV: absolute volume of the normalized GM)' 'anat'
+    'WMV'    'white matter volume in ml (rWMV: relative to the TIV)' 'anat'
+    'CSFV'   'cerebrospinal fluid volume in ml (rCSFV: relative to the TIV)' 'anat'
+    'GM/WM/CSF' 'gray matter / white matter / cerebrospinal fluid' 'anat'
+    'NCR'    'noise to contrast ratio of the segmentation' 'anat'
+    'TPMll'  'log-likelihood of the segmentation (renderings: ll)' 'anat'
+    'PBT'    'projection-based thickness: resolution of the quick surfaces' 'surfaces'
+    'DTI'    'diffusion tensor imaging' 'dwi'
+    'DWI'    'diffusion-weighted imaging' 'dwi'
+    'MD'     'mean diffusivity in mm2/s' 'dwi'
+    'AD'     'axial diffusivity in mm2/s' 'dwi'
+    'RD'     'radial diffusivity in mm2/s' 'dwi'
+    'DEC'    'direction-encoded color map (x left-right red, y posterior-anterior green, z inferior-superior blue, brightness by the FA)' 'dwi, renderings'
+    'BOLD'   'blood oxygenation level dependent (f)MRI' 'func'
+    'FD'     'framewise displacement in mm (Power et al. 2012)' 'func'
+    'DVARS'  'median signal change between volumes (RMS) in percent of the mean signal' 'func'
+    'tSNR'   'temporal signal-to-noise ratio' 'func'
+    'GCOR'   'global correlation of the gray matter' 'func'
+    'FC'     'functional connectivity (within / between the networks, Fisher z)' 'func'
+    'Vis/SMN/DAN/VAN/Lim/FPN/DMN' 'networks of Yeo et al. 2011: visual, somatomotor, dorsal attention, ventral attention, limbic, frontoparietal control, default mode' 'func, renderings'
+    'MNI'    'Montreal Neurological Institute template space' 'renderings'
+    'BIDS'   'Brain Imaging Data Structure' 'general'
+    };
+  A = [{'abbreviation','description','context'}; A];
 end
 % =========================================================================
 function [types,names] = scanTypes(opts)

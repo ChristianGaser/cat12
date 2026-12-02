@@ -45,6 +45,7 @@ function varargout = cat_io_dcm2bids_helper(action,varargin)
 %    R = cat_io_dcm2bids_helper('catRecords',R,S)
 %    S = cat_io_dcm2bids_helper('software')
 %    cat_io_dcm2bids_helper('printPDF',fh,Ppdf,append)
+%    r = cat_io_dcm2bids_helper('ratingMean',v[,dim])
 %
 %  See also cat_io_dcm2bids.
 
@@ -53,7 +54,7 @@ function varargout = cat_io_dcm2bids_helper(action,varargin)
           'niiHeaderInfo','niiVolume','prepNii','prepNiigz','gzipFile','exportNii','removeAcquisitionTime', ...
           'registerDerivative','derivativeIndex','diskSpeed','workSetup','workCheck','workClear','diskCheck', ...
           'conversionInfo','realignedVolumes','realignedVolume', ...
-          'updateTable','writeTable','catRecords','software','printPDF'}
+          'updateTable','writeTable','catRecords','software','printPDF','ratingMean'}
       [varargout{1:nargout}] = feval(action,varargin{:});
     otherwise
       error('cat_io_dcm2bids_helper:unknownAction','Unknown action "%s".',action);
@@ -700,10 +701,13 @@ function exportNii(P,Pout,opts)
 %  output file Pout (without extension) as .nii.gz (opts.gzipe) or .nii.
 %  For the anonymization (opts.anonymize > 0), the acquisition time of the
 %  description of the header is removed in P before (once, see 
-%  removeAcquisitionTime).
+%  removeAcquisitionTime). A copy with the same size and date as P (the 
+%  date is kept by copyfile) is not copied again, e.g. by a further run of
+%  already processed data (several GB on external disks).
   if isfield(opts,'anonymize') && opts.anonymize > 0, removeAcquisitionTime(P); end
   if opts.gzipe
     if opts.gzipi
+      if sameFile(P,[Pout '.nii.gz']), return; end
       copyfile(P,[Pout '.nii.gz']); 
     else
       gzip(P); movefile([P '.gz'],[Pout '.nii.gz']); 
@@ -712,9 +716,19 @@ function exportNii(P,Pout,opts)
     if opts.gzipi
       gunzip(P); movefile(P(1:end-3),[Pout '.nii']); 
     else
+      if sameFile(P,[Pout '.nii']), return; end
       copyfile(P,[Pout '.nii']); 
     end
   end
+end
+% =========================================================================
+function s = sameFile(P,Pc)
+%sameFile. The file Pc is a copy of P with the same size and modification
+%  date (kept by copyfile), i.e. P was not changed since the copy.
+  s = false; 
+  if ~exist(Pc,'file'), return; end
+  d = dir(P); dc = dir(Pc); 
+  s = isscalar(d) && isscalar(dc) && d.bytes == dc.bytes && abs(d.datenum - dc.datenum) < 1/86400; 
 end
 % =========================================================================
 function registerDerivative(P,Pout)
@@ -988,4 +1002,21 @@ function printVector(fh,P)
   catch
     print(fh,P,'-dpdf','-painters');
   end
+end
+% =========================================================================
+function r = ratingMean(v,dim)
+%ratingMean. Combined rating r of the ratings (marks) v, i.e. the power mean
+%  mean(v.^f).^(1/f) of the finite values (along dim, NaN without any value)
+%  with the power f of opts.ratingpower (see cat_io_dcm2bids_defaults, 4),
+%  e.g. of the SQR of the image ratings of the QC or the SSR of the setup
+%  ratings. A higher power than the RMS (f = 2) weights the worst rating
+%  more, i.e. one poor rating is not hidden by several good ratings.
+  persistent f
+  if isempty(f)
+    def = cat_io_dcm2bids_defaults; f = 4;
+    if isfield(def.opts,'ratingpower') && isnumeric(def.opts.ratingpower) && isscalar(def.opts.ratingpower), f = def.opts.ratingpower; end
+  end
+  if ~exist('dim','var'), if isrow(v), dim = 2; else, dim = 1; end, end
+  v = double(v); m = isfinite(v); v(~m) = 0;
+  n = sum(m,dim); r = (sum(v.^f,dim) ./ n).^(1/f); r(n == 0) = nan;
 end

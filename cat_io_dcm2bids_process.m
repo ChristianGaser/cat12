@@ -5,23 +5,25 @@ function varargout = cat_io_dcm2bids_process(action,varargin)
 %  exported in BIDS, rated by the QC, and each session is preprocessed at
 %  its end (segmentation of one anatomical scan, registration, coverage, 
 %  left-right test with the quarantine of mirrored sessions, see
-%  quarantineSession, DTI and rs-fMRI measures), and the sessions without anatomical scan at
-%  the end with the T1w of another session of the subject (processScans).
-%  The scans are processed in subject packages, i.e. all scans of a 
-%  subject (PatientID) in one call, also by parallel processes (see 
-%  cat_io_dcm2bids_parallel). Outputs for all subjects (tables of the 
+%  quarantineSession, DTI and rs-fMRI measures, processScans). The steps
+%  that need the other sessions of the subject follow in the subject step
+%  (subjectStep): the sessions without anatomical scan with the T1w of
+%  another session and the sessions file of the subject. The scans are 
+%  processed in subject or session packages, also by parallel processes 
+%  (see cat_io_dcm2bids_parallel). Outputs for all subjects (tables of the 
 %  database, participants, DICOM export, reports) are written by 
 %  cat_io_dcm2bids with the results R of all packages. 
 %
 %  varargout = cat_io_dcm2bids_process(action,varargin)
 %
 %  Actions (see the help of the local functions):
-%    R = cat_io_dcm2bids_process('processScans',C,Psnr,convmsg)
+%    R   = cat_io_dcm2bids_process('processScans',C,Psnr,convmsg)
+%    tpp = cat_io_dcm2bids_process('subjectStep',C,D)
 %
 %  See also cat_io_dcm2bids, cat_io_dcm2bids_parallel.
 
   switch action
-    case {'processScans'}
+    case {'processScans','subjectStep'}
       [varargout{1:nargout}] = feval(action,varargin{:});
     otherwise
       error('cat_io_dcm2bids_process:unknownAction','Unknown action "%s".',action);
@@ -36,8 +38,11 @@ function R = processScans(C,Psnr,convmsg)
 %  messages convmsg (see convertSources in cat_io_dcm2bids_import). 
 %  R contains the records of the scans for the tables of the database (with
 %  the deferred protocol variants varg and subject table rows dbV), the 
-%  fields of the DICOM export, the participant data, and the references of
-%  BIDS inputs (see cat_io_dcm2bids). 
+%  fields of the DICOM export, the participant data, the references of
+%  BIDS inputs (see cat_io_dcm2bids), and the input of the subject step 
+%  (R.defer, see subjectStep): the segmented anatomical scans and the 
+%  scans of the sessions without anatomical scan (E, see scanEntry) and
+%  the rows of the sessions files (T). 
   job = C.job; Poutdir = C.Poutdir; Pmdbdir = C.Pmdbdir; 
   Pprodictdirs = C.Pprodictdirs; sites = C.sites; protocols = C.protocols; 
   anon = C.anon; tol = job.opts.tolerance; 
@@ -55,8 +60,13 @@ function R = processScans(C,Psnr,convmsg)
   srcmap   = containers.Map('KeyType','char','ValueType','any'); % new names of BIDS inputs
   intended = {}; % exported JSONs with IntendedFor references
   partdata = containers.Map('KeyType','char','ValueType','any'); % participant data
-  anatrun  = containers.Map('KeyType','char','ValueType','any'); % anatomical scans of the sessions of each subject (this run)
-  sesnoanat = {}; % sessions without anatomical scan (DTI and rs-fMRI at the end of the run)
+  % deferred steps of the subject (see subjectStep): anatomical scans of the 
+  % sessions (E.role 'anat'), scans of sessions without anatomical scan 
+  % (E.role 'noanat', DTI and rs-fMRI with the T1w of another session), and
+  % the rows of the sessions files (T, written once per subject)
+  E = struct('role',{},'sesid',{},'Pdbnii',{},'Vjson',{},'datatype',{},'suffix',{},'BIDSpathd',{}, ...
+    'BIDSfile',{},'Pdbdirpath',{},'sub',{},'ses',{},'Pprot',{},'BIDSsub',{});
+  T = struct('Vjson',{},'sub',{},'ses',{},'BIDSsubdir',{},'SOR',{},'site',{},'extra',{},'acqtime',{});
   qrec      = {}; % sessions with left-right mirrored scans (see quarantineSession)
   if isfield(C,'quarantine'), qpass = C.quarantine; else, qpass = {}; end % (sessions passed by the user)
   QM = struct('NSR',[],'ISR',[],'RES',[],'BSM',[],'WSM',[],'vx_vol',[],'SQR',[]); 
@@ -85,7 +95,7 @@ function R = processScans(C,Psnr,convmsg)
       end
       Vjson{sci} = cat_io_dcm2bids_db('assurePatientDCMfields',Vjson{sci});
       fnameparts = cat_io_dcm2bids_db('nameParts',spm_file(Pjson{fscni},'basename')); 
-      Vjson{sci}.ProtocolName = fnameparts{2};
+      Vjson{sci}.ProtocolName = cat_io_dcm2bids_db('protocolName',Vjson{sci},fnameparts); % (also without DICOM protocol name)
 
       % import information, e.g. the datatype, suffix, and participant data 
       % of imported BIDS datasets 
@@ -189,6 +199,13 @@ function R = processScans(C,Psnr,convmsg)
         Pbval = spm_file(Pjson{fscni},'ext','.bval');
         if exist(Pbval,'file')
           Vjson{sci}.BValues = sscanf(fileread(Pbval),'%f')';
+        end
+        % single-volume EPI without protocol name (seq-*, see protocolName 
+        % in cat_io_dcm2bids_db) before an EPI time series of the same 
+        % geometry: its SBRef (with the datatype in the name, see sbrefOf)
+        if startsWith(Vjson{sci}.ProtocolName,'seq-')
+          dt = sbrefOf(Pdirfi,Vjson{sci}); 
+          if ~isempty(dt), Vjson{sci}.ProtocolName = sprintf('%s %s SBRef',Vjson{sci}.ProtocolName,dt); end
         end
       end
 
@@ -301,7 +318,14 @@ function R = processScans(C,Psnr,convmsg)
         else
           BIDSsubdir  = fullfile(job.BIDSdir, job.BIDSsubdir, 'mismatch');
         end
-        pro{sci} = fnameparts{2}; % protocol name (with separators for setupSuffix)
+        pro{sci} = Vjson{sci}.ProtocolName; % protocol name (with separators for setupSuffix)
+        if startsWith(pro{sci},'seq-') && ~isempty(Pfname) && ~contains(pro{sci},' SBRef')
+          % without DICOM protocol and series name (see protocolName in
+          % cat_io_dcm2bids_db): datatype and suffix of the closest or 
+          % fallback protocol (e.g. not a T1w of a field-map phase image),
+          % but not for SBRefs found by the following series (see sbrefOf)
+          pro{sci} = spm_file(Pfname,'basename'); 
+        end
       end
       BIDSsub{sci} = BIDSsubdir; 
 
@@ -578,7 +602,8 @@ function R = processScans(C,Psnr,convmsg)
     % session to MNI space with the orientation rating of the session and
     % the coverage rating of its scans (see writeSessionAffines in 
     % cat_io_dcm2bids_pp_anat), the phase-encoding reversal test of its scans 
-    % (checkPEreversal), and the session data of the subject (sessions.tsv) 
+    % (checkPEreversal), and the session data of the subject (row of the
+    % sessions.tsv, written by the subject step, see subjectStep) 
     if job.opts.output > 0 && (fdiri == numel(Psnr) || ~strcmp(fileparts(Psnr{fdiri+1}),fileparts(Pdirfi)))
       tpps = tic; 
       % (BIDSsub is only set for exported scans, i.e. shorter than sci if the
@@ -604,7 +629,9 @@ function R = processScans(C,Psnr,convmsg)
         noanat = isempty(ia) && job.opts.preprocessing && any(ismember(datatype(sesids),{'dwi','func'}));
         quar   = false; 
         if noanat
-          sesnoanat{end+1} = sesids; %#ok<AGROW>
+          for id = sesids
+            E(end+1) = scanEntry('noanat',id,{Pdbnii,Vjson,datatype,suffix,BIDSpathd,BIDSfile,Pdbdirpath,sub,ses,Pprot,BIDSsub}); %#ok<AGROW>
+          end
         else
           S = cat_io_dcm2bids_pp_anat('writeSessionAffines',Pdbdirpath(sesids), Pdbnii(sesids), datatype(sesids), ...
             suffix(sesids), BIDSpathd(sesids), sub(sesids), ses(sesids), job.opts, BIDSfile(sesids), Pprot(sesids));
@@ -619,16 +646,16 @@ function R = processScans(C,Psnr,convmsg)
         % anatomical scans of each subject (by the BIDS label, i.e. also of
         % other scanners for subject labels without site, see opts.subIDform)
         % for the sessions without anatomical scan, whose DTI and rs-fMRI 
-        % are processed at the end of the run (see below)
+        % are processed by the subject step (see subjectStep)
         if ~isempty(ia) && ~quar
-          if isKey(anatrun,sub{ia}), anatrun(sub{ia}) = [anatrun(sub{ia}) ia]; else, anatrun(sub{ia}) = ia; end
+          E(end+1) = scanEntry('anat',ia,{Pdbnii,Vjson,datatype,suffix,BIDSpathd,BIDSfile,Pdbdirpath,sub,ses,Pprot,BIDSsub}); %#ok<AGROW>
         end
         if ~quar
           cat_io_dcm2bids_pp_anat('checkPEreversal',Pdbnii(sesids),Vjson(sesids),datatype(sesids), ...
             BIDSpathd(sesids),BIDSfile(sesids),job.opts);
         end
         if noanat
-          cat_io_cprintf([.5 .5 .5],'%60s : no anatomical scan (DTI and rs-fMRI at the end of the run)\n', ...
+          cat_io_cprintf([.5 .5 .5],'%60s : no anatomical scan (DTI and rs-fMRI by the subject step)\n', ...
             sprintf('session %s',spm_str_manip(spm_file(fileparts(Pdirfi),'basename'),'l50')));
         elseif job.opts.preprocessing && ~quar % DTI and rs-fMRI measures of the session (see cat_io_dcm2bids_pp_dwi/_rsfmri)
           cat_io_dcm2bids_pp_dwi('processSession',Pdbnii(sesids),Vjson(sesids),datatype(sesids), ...
@@ -644,55 +671,14 @@ function R = processScans(C,Psnr,convmsg)
       for bsd = reshape(unique(BIDSsub(sesids)),1,[]) % each BIDS (protocol) directory of the session
         if isempty(bsd{1}), continue; end % (quarantine)
         id = sesids(find(strcmp(BIDSsub(sesids),bsd{1}),1,'last')); 
-        cat_io_dcm2bids_bids('writeSubjectTSV',Vjson{id}, sub{id}, ses{id}, Poutdir, bsd{1}, job.opts.anonymize, SOR, site{id}, ...
-          cat_io_dcm2bids_phenotypic('sessionData',fileparts(Pdbdirpath{id})), acqtime{id}); 
+        T(end+1) = struct('Vjson',Vjson{id},'sub',sub{id},'ses',ses{id},'BIDSsubdir',bsd{1},'SOR',SOR,'site',site{id}, ...
+          'extra',cat_io_dcm2bids_phenotypic('sessionData',fileparts(Pdbdirpath{id})),'acqtime',acqtime{id}); %#ok<AGROW>
       end
       cat_io_dcm2bids_helper('workClear'); % (unzipped images of the session)
       tpp = tpp + toc(tpps); 
     end
   end 
 
-  % sessions without anatomical scan (e.g. longitudinal studies with one 
-  % T1w): DTI and rs-fMRI with the segmented anatomical scan of the closest
-  % session (scan date, also of a later session) of the subject in this 
-  % run, with a warning (see method.T1w_other_session of the DTI and 
-  % rs-fMRI, the tables, and the renderings), and the registration of the
-  % session by the coregistration of its DTI or rs-fMRI to this scan (see 
-  % coregSessionAffine in cat_io_dcm2bids_pp_anat) 
-  tpps = tic; 
-  if ~isempty(sesnoanat)
-    fprintf('\nDCM2BIDS - sessions without anatomical scan\n'); 
-    for ni = 1:numel(sesnoanat)
-      sesids = sesnoanat{ni}; pses = sesids; R = []; SOR = nan;
-      sesline = [sub{sesids(1)} '_' ses{sesids(1)}];
-      if isKey(anatrun,sub{sesids(1)})
-        ix = anatrun(sub{sesids(1)}); 
-        dd = arrayfun(@(k) abs(days(Vjson{k}.ScanDate - Vjson{sesids(1)}.ScanDate)),ix); dd(isnan(dd)) = inf;
-        [~,m] = min(dd); ix = ix(m); pses = [sesids ix]; 
-        cat_io_cprintf('warn','%60s : DTI and rs-fMRI with %s\n',sesline,spm_file(BIDSfile{ix},'basename')); 
-      else
-        cat_io_cprintf([.5 .5 .5],'%60s : no anatomical scan of the subject\n',sesline); 
-      end
-      cat_io_dcm2bids_pp_dwi('processSession',Pdbnii(pses),Vjson(pses),datatype(pses), ...
-        suffix(pses),BIDSpathd(pses),BIDSfile(pses),job.opts);
-      cat_io_dcm2bids_pp_rsfmri('processSession',Pdbnii(pses),Vjson(pses),datatype(pses), ...
-        suffix(pses),BIDSpathd(pses),BIDSfile(pses),job.opts);
-      if numel(pses) > numel(sesids)
-        R = cat_io_dcm2bids_pp_anat('coregSessionAffine',Pdbnii(sesids),fileparts(Pdbdirpath{ix}), ...
-          Pdbnii{ix},datatype{ix},suffix{ix},ses{ix},job.opts);
-      end
-      S = cat_io_dcm2bids_pp_anat('writeSessionAffines',Pdbdirpath(sesids), Pdbnii(sesids), datatype(sesids), ...
-        suffix(sesids), BIDSpathd(sesids), sub(sesids), ses(sesids), job.opts, BIDSfile(sesids), Pprot(sesids), R);
-      if ~isempty(S), SOR = S(1).SOR; end
-      for bsd = reshape(unique(BIDSsub(sesids)),1,[]) % (session orientation rating in the sessions file)
-        id = sesids(find(strcmp(BIDSsub(sesids),bsd{1}),1,'last')); 
-        cat_io_dcm2bids_bids('writeSubjectTSV',Vjson{id}, sub{id}, ses{id}, Poutdir, bsd{1}, job.opts.anonymize, SOR, site{id}, ...
-          cat_io_dcm2bids_phenotypic('sessionData',fileparts(Pdbdirpath{id})), acqtime{id}); 
-      end
-      cat_io_dcm2bids_helper('workClear'); 
-    end
-  end
-  tpp = tpp + toc(tpps); 
   clear wclean
 
   % participants without exported session (quarantine, see removeSession
@@ -710,7 +696,8 @@ function R = processScans(C,Psnr,convmsg)
   R  = struct('rec',{fs(rec)},'varg',{fs(varg)},'dbV',{dbV},'Pdbjson',{fs(Pdbjson)}, ...
     'datatype',{fs(datatype)},'pstatus',{fs(pstatus)},'site',{fs(site)},'sub',{fs(sub)}, ...
     'ses',{fs(ses)},'BIDSfile',{fs(BIDSfile)},'BIDSsub',{fs(BIDSsub)},'intended',{intended}, ...
-    'srcmap',srcmap,'partdata',partdata,'bidsroots',{bidsroots},'convver',{convver},'quarantine',{qrec},'tpp',tpp); 
+    'srcmap',srcmap,'partdata',partdata,'bidsroots',{bidsroots},'convver',{convver},'quarantine',{qrec},'tpp',tpp, ...
+    'defer',struct('E',E,'T',T)); 
 
   if 0 
       job.opts.reg2MNI = 2; % 0-no, 1-yes,mat-sidecar, 2-yes,permanent
@@ -766,6 +753,107 @@ function R = processScans(C,Psnr,convmsg)
   end
 end
 % =========================================================================
+% =========================================================================
+function tpp = subjectStep(C,D)
+%subjectStep. Steps of a subject that need its other sessions (after the
+%  processing of all its sessions, see processScans, e.g. by parallel 
+%  session packages, see cat_io_dcm2bids_parallel) with the merged inputs
+%  D of its packages (R.defer): 
+%  (1) Sessions without anatomical scan (e.g. longitudinal studies with
+%      one T1w): DTI and rs-fMRI with the segmented anatomical scan of the
+%      closest session (scan date, also of a later session) of the subject
+%      in this run, with a warning (see method.T1w_other_session of the
+%      DTI and rs-fMRI, the tables, and the renderings), and the
+%      registration of the session by the coregistration of its DTI or
+%      rs-fMRI to this scan (see coregSessionAffine in 
+%      cat_io_dcm2bids_pp_anat) with its orientation rating SOR. 
+%  (2) The sessions file of the subject (see writeSubjectTSV in 
+%      cat_io_dcm2bids_bids), written once by this process, i.e. without
+%      parallel changes of the file by the session packages. 
+%  tpp is the processing time (s). 
+  job = C.job; tpp = tic; E = D.E; T = D.T; 
+  wclean = onCleanup(@() cat_io_dcm2bids_helper('workClear')); % (unzipped images, also after errors)
+  A = E(strcmp({E.role},'anat')); N = E(strcmp({E.role},'noanat')); 
+  if ~isempty(N)
+    fprintf('\nDCM2BIDS - sessions without anatomical scan\n'); 
+    for sesid = unique({N.sesid},'stable')
+      S = N(strcmp({N.sesid},sesid{1})); P = S; R = []; SOR = nan; 
+      sesline = [S(1).sub '_' S(1).ses];
+      a = A(strcmp({A.sub},S(1).sub)); 
+      if ~isempty(a)
+        dd = arrayfun(@(x) abs(days(x.Vjson.ScanDate - S(1).Vjson.ScanDate)),a); dd(isnan(dd)) = inf;
+        [~,m] = min(dd); a = a(m); P = [S a]; 
+        cat_io_cprintf('warn','%60s : DTI and rs-fMRI with %s\n',sesline,spm_file(a.BIDSfile,'basename')); 
+      else
+        cat_io_cprintf([.5 .5 .5],'%60s : no anatomical scan of the subject\n',sesline); 
+      end
+      cat_io_dcm2bids_pp_dwi('processSession',{P.Pdbnii},{P.Vjson},{P.datatype}, ...
+        {P.suffix},{P.BIDSpathd},{P.BIDSfile},job.opts);
+      cat_io_dcm2bids_pp_rsfmri('processSession',{P.Pdbnii},{P.Vjson},{P.datatype}, ...
+        {P.suffix},{P.BIDSpathd},{P.BIDSfile},job.opts);
+      if numel(P) > numel(S)
+        R = cat_io_dcm2bids_pp_anat('coregSessionAffine',{S.Pdbnii},fileparts(a.Pdbdirpath), ...
+          a.Pdbnii,a.datatype,a.suffix,a.ses,job.opts);
+      end
+      W = cat_io_dcm2bids_pp_anat('writeSessionAffines',{S.Pdbdirpath},{S.Pdbnii},{S.datatype}, ...
+        {S.suffix},{S.BIDSpathd},{S.sub},{S.ses},job.opts,{S.BIDSfile},{S.Pprot},R);
+      if ~isempty(W), SOR = W(1).SOR; end
+      for ti = find(strcmp({T.sub},S(1).sub) & strcmp({T.ses},S(1).ses)) % (SOR in the sessions file)
+        T(ti).SOR = SOR; 
+      end
+      cat_io_dcm2bids_helper('workClear'); 
+    end
+  end
+  for ti = 1:numel(T)
+    cat_io_dcm2bids_bids('writeSubjectTSV',T(ti).Vjson,T(ti).sub,T(ti).ses,C.Poutdir,T(ti).BIDSsubdir, ...
+      job.opts.anonymize,T(ti).SOR,T(ti).site,T(ti).extra,T(ti).acqtime); 
+  end
+  tpp = toc(tpp); 
+end
+% =========================================================================
+function e = scanEntry(role,i,X)
+%scanEntry. Entry of the scan i for the subject step (see subjectStep) with
+%  the role 'anat' (segmented anatomical scan of a session) or 'noanat'
+%  (scan of a session without anatomical scan) and the fields of the scans
+%  X of processScans (Pdbnii, Vjson, datatype, suffix, BIDSpathd, BIDSfile,
+%  Pdbdirpath, sub, ses, Pprot, BIDSsub). 
+  fn = {'Pdbnii','Vjson','datatype','suffix','BIDSpathd','BIDSfile','Pdbdirpath','sub','ses','Pprot','BIDSsub'};
+  e  = struct('role',role,'sesid',fileparts(X{7}{i})); 
+  for fi = 1:numel(fn)
+    if i <= numel(X{fi}), e.(fn{fi}) = X{fi}{i}; else, e.(fn{fi}) = ''; end
+  end
+end
+% =========================================================================
+function dt = sbrefOf(Pdirfi,V)
+%sbrefOf. Datatype (func or dwi) of the EPI time series (more than 3 
+%  volumes) that follows the single-volume EPI V of the scan directory 
+%  Pdirfi within the next 3 series of the session (e.g. with the phase 
+%  image in between) with the same image size, voxel size, and echo time, 
+%  i.e., V is its SBRef (e.g. of anonymized data without protocol and 
+%  series name), otherwise ''. The datatype is dwi for b-values or 
+%  DIFFUSION in the ImageType of the time series.
+  dt  = '';
+  epi = @(W) isfield(W,'SequenceName') && ~isempty(regexp(char(string(W.SequenceName)),'^\*?ep','once'));
+  if ~epi(V) || ~isfield(V,'Dimensions') || (numel(V.Dimensions) > 3 && V.Dimensions(4) > 1), return; end
+  for sn = V.SeriesNumber + (1:3)
+    D = dir(fullfile(fileparts(Pdirfi),sprintf('snr-%04d-*',sn)));
+    if isempty(D), continue; end
+    Pj = cat_io_dcm2bids_db('getDBscanJSONs',fullfile(D(1).folder,D(1).name));
+    if isempty(Pj), continue; end
+    W  = cat_io_json(Pj{1}); 
+    Pn = spm_file(Pj{1},'ext','.nii.gz'); if ~exist(Pn,'file'), Pn = spm_file(Pj{1},'ext','.nii'); end
+    if ~exist(Pn,'file') || ~epi(W), return; end
+    [vx,dim] = cat_io_dcm2bids_helper('niiHeaderInfo',Pn); 
+    nv = 1; if numel(dim) > 3 && isfinite(dim(4)), nv = dim(4); end
+    if nv <= 1, continue; end % (e.g. the phase image of the SBRef)
+    if nv > 3 && isequal(dim(1:3),V.Dimensions(1:3)) && all(abs(vx - V.VoxelSize) < 0.01) && ...
+        isfield(W,'EchoTime') && isfield(V,'EchoTime') && abs(W.EchoTime(1) - V.EchoTime(1)) < 0.001
+      itype = ''; if isfield(W,'ImageType'), itype = upper(strjoin(cellstr(W.ImageType),' ')); end
+      if exist(spm_file(Pj{1},'ext','.bval'),'file') || contains(itype,'DIFFUSION'), dt = 'dwi'; else, dt = 'func'; end
+    end
+    return % (first time series)
+  end
+end
 % =========================================================================
 function [datatype,suffix,ent,label] = scanType(pro,V,Isrc,isbids)
 %scanType. BIDS datatype, suffix, further entities (e.g. dir, echo, part),

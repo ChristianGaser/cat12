@@ -205,7 +205,7 @@ function varargout = cat_parallelize2(job,func,datafield,popts)
     opened = ~popts.openlog | ~canEdit; opened = repmat(opened,1,nw);
 
     % output of the finished packages until all workers are finished
-    try, cat_progress_bar('Init',np,popts.name,'Packages Completed'); end %#ok<TRYNC>
+    if usejava('desktop'), try, cat_progress_bar('Init',np,popts.name,'Packages Completed'); end; end %#ok<TRYNC>
     t0 = datetime('now');
     while ~all(done)
       pause(2);
@@ -266,7 +266,7 @@ function varargout = cat_parallelize2(job,func,datafield,popts)
     end
   end
   varargout{2} = status;
-  try, cat_progress_bar('Clear'); end %#ok<TRYNC>
+  if usejava('desktop'), try, cat_progress_bar('Clear'); end; end %#ok<TRYNC>
 
   failed = ~cellfun('isempty',{status.err});
   if any(failed)
@@ -684,7 +684,7 @@ function [res,done,status] = collect(Pq,res,done,status,popts,t0)
     if popts.replay
       fprintf('%s - %d of %d packages processed (%s)\n',popts.name,nnz(done),numel(done),char(duration(datetime('now') - t0)));
     end
-    try, cat_progress_bar('Set',nnz(done)); end %#ok<TRYNC>
+    if usejava('desktop'), try, cat_progress_bar('Set',nnz(done)); end; end %#ok<TRYNC>
   end
 end
 % =========================================================================
@@ -779,7 +779,7 @@ end
 % =========================================================================
 function ok = canEdit
 %canEdit. Test if logs can be opened in the editor.
-  ok = ~strcmpi(spm_check_version,'octave') && usejava('jvm') && feature('ShowFigureWindows') && usejava('awt');
+  ok = ~strcmpi(spm_check_version,'octave') && usejava('desktop') && feature('ShowFigureWindows');
 end
 % =========================================================================
 function act = workersActive(Pq,nw,t0)

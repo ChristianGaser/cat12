@@ -180,9 +180,10 @@ function writeReadme(type,Pdir,job,level)
         ''}; {disclaimer(max(1,level))}];
     case 'bids'
       txt = [{
-        sprintf('BIDS export of catDCM2BIDS (https://bids.neuroimaging.io) with one BIDS dataset per subdirectory (e.g. %s/BIDS,',b)
-        'or one dataset per set of protocols with protocol-specific subdirectories and "mismatch" for the scans of other'
-        'protocols):'
+        'BIDS export of catDCM2BIDS (https://bids.neuroimaging.io) with one BIDS dataset per subdirectory named by the'
+        sprintf('selected protocols (e.g. %s/BIDS-DZPG3T, BIDS-DZPG3T-nonconform for the export of all scans, BIDS without',b)
+        'protocols), or one dataset per set of protocols with protocol-specific subdirectories and "mismatch" for the scans'
+        'of other protocols:'
         '  sub-<label>/ses-<label>/<datatype>/   images (NIfTI) and cleaned sidecars (JSON)'
         '  sub-<label>/sub-<label>_sessions.tsv  sessions (site, age, weight, orientation rating, phenotypic data)'
         '  participants.tsv/.json                participants (age, sex)'
@@ -200,7 +201,7 @@ function writeReadme(type,Pdir,job,level)
         'Private tables of the BIDS export: <BIDSsubdir>/private_participants.tsv with the BIDS subject label and'
         'the PatientID, PatientName, sex, age, weight, birth date, and acquisition date of each subject, i.e. the key'
         'to identify the subjects of the BIDS export (e.g. in case of findings).'
-        'Participant reports (opts.participantreport): <BIDSsubdir>/participantreports/<sub>_<ses>_participantreport_<lang>.pdf'
+        'Participant reports (opts.participantreport): <BIDSsubdir>/participantsreports/<Layout>-<lang>/<sub>_<ses>_*_<lang>.pdf'
         'with the name and birth date of the person (see cat_io_dcm2bids_participantreport).'
         ''
         'Can be removed: created again by the batch.'
@@ -212,7 +213,8 @@ function writeReadme(type,Pdir,job,level)
         '  tables/<BIDSsubdir>/      report tables (scans, scans_<type>, sessions, project) with JSON column descriptions'
         '  regions/<BIDSsubdir>/     regional results of each session (anat, dwi, func)'
         '  protocols/<BIDSsubdir>/   generalized MRI protocols of the scans (<datatype>_<variant>.json, protocols.tsv)'
-        '  render/<BIDSsubdir>/      rendered slices of the BIDS images (PDF of each subject and session)'
+        '  render/<BIDSsubdir>/      rendered slices of the BIDS images (per image type, and per session: sessions-full PDF,'
+        '                            session-overview and session-anat PNG)'
         '  report_<BIDSsubdir>_<design>.pdf   report figure (one PDF per design, e.g. CAT_bright)'
         '  report_<BIDSsubdir>.xlsx           report tables as Excel file with colored ratings'
         ''}; levelText(level); {

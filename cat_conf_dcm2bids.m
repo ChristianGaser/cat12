@@ -187,7 +187,7 @@ function dcm2bids = cat_conf_dcm2bids(expert)
   % limit output
   output           = cfg_menu;
   output.tag       = 'output';
-  output.name      = 'Output level';
+  output.name      = 'BIDS output';
   if expert
     output.labels    = { ...
       'Overview Protocols/Studies (0)', ...
@@ -205,34 +205,38 @@ function dcm2bids = cat_conf_dcm2bids(expert)
       '(all scans without protocol definitions), unless they fit a broad fallback protocol of the scans that are ' ...
       'required for the evaluation (T1w, T2w, FLAIR, BOLD, and DWI of all vendors, see DCM2BIDS/protocols/nonconform), e.g. the ' ...
       'T1w of another sequence, which are exported with "nonconform" in the acq label and preprocessed. ']
-      'Option 3 exports all scans to BIDS (with protocolsubdirs the scans without conform protocol in "mismatch"). '
+      ['Option 3 exports all scans to BIDS (with protocolsubdirs the scans without conform protocol in "mismatch"). ' ...
+      'The BIDS directory is named by the protocol directories, e.g. BIDS-DZPG3T, with "-nonconform" for option 3. ']
       ['The options 0 and 1 only use the DICOM header information (JSON), i.e., the images are not ' ...
       'converted (they are converted later if required by option 2 or 3). ']
       ''
       };
   else
     output.labels    = { ...
-      'Only JSON (1)', ...
-      'Only Fitting Protocols/Studies (2)', ...
-      'All Protocols/Studies (3)'};
+      'Only JSON', ...
+      'Only Fitting Protocols/Studies', ...
+      'All Protocols/Studies'};
     output.values    = {1,2,3};
     output.val       = {def.opts.output};
     output.help      = {
-      ['Use option 1 to fast import data without converting and processing of the image ' ...
+      ['Use JSON to fast import data without converting and processing of the image ' ...
        'to get an overview of the used protocols and prepare protocol filter sets. ' ...
-       'Option 2 imports and processes the scans with a conform or semiconform protocol (protocol fit rating PFR of ' ...
-       'at most 4.5, all scans without protocol definitions), whereas option 3 considers all scans. ']};
+       'Otherwise you can import and processes scans only fitting or all scans, where a ' ...
+       'fitting referes to conform or semiconform protocol, i,e., scans with FPR (protocol fit rating) of ' ...
+       'at most 4.5). ']};
   end
   
 
   % anonymized DICOM export (see cat_io_dcm2bids_export)
   dicomexport        = cfg_menu;
   dicomexport.tag    = 'dicomexport';
-  dicomexport.name   = 'Anonymized DICOM export';
+  dicomexport.name   = 'DICOM export';
   dicomexport.labels = {'No','Scans fitting the protocols','All imported scans'};
   dicomexport.values = {0,1,2};
   dicomexport.val    = {def.opts.dicomexport};
   dicomexport.help   = {
+    'Pseudo-anonymised DICOM output:'
+    ''
    ['Export of the DICOM files of the imported scans with cleaned headers and defaced images into the directory ' ...
     'catDCM2BIDSdb-dicom, e.g. to transfer the data to a central site that runs this batch again. ' ...
     'Option 1 exports the scans with conform or semiconform protocol (all scans without protocols), option 2 all ' ...
@@ -438,6 +442,10 @@ function dcm2bids = cat_conf_dcm2bids(expert)
      'and radial diffusivity MD, AD, and RD (their white matter values are always estimated for the tables). ']
     };
 
+
+  % CAT processing options
+  % =======================================================================
+  
   % CAT preprocessing as final step (see cat_io_dcm2bids_pp_cat)
   catrun          = cfg_menu;
   catrun.tag      = 'run';
@@ -477,27 +485,24 @@ function dcm2bids = cat_conf_dcm2bids(expert)
   catpp.tag       = 'cat';
   catpp.name      = 'CAT preprocessing';
   catpp.val       = {catrun catlong catfwhm};
+  catpp.hidden    = expert < 1;
   catpp.help      = catrun.help;
 
-  % participant report of each session (see cat_io_dcm2bids_participantreport)
-  prun            = cfg_menu;
-  prun.tag        = 'run';
-  prun.name       = 'Participant report';
-  prun.labels     = {'No','Yes'};
-  prun.values     = {0,1};
-  prun.val        = {def.opts.participantreport.run};
-  prun.help       = { ...
-   ['Illustrated A4 report for the scanned person (brain images, surface, and some measures with reference ' ...
-    'values), saved only in the private directory (<BIDS>-private/<BIDS>/participantreports). Not for diagnostic ' ...
-    'purposes. See DCM2BIDS/readme.txt. ']};
 
-  pvariant        = cfg_menu;
-  pvariant.tag    = 'variant';
-  pvariant.name   = 'Layout';
-  pvariant.labels = {'A - magazine rows','B - sidebar','C - infographic','D - landscape'};
-  pvariant.values = {'A','B','C','D'};
-  pvariant.val    = {def.opts.participantreport.variant};
-  pvariant.help   = {'Layout of the participant report. '};
+  % report options
+  % =======================================================================
+
+  % participant report of each session (see cat_io_dcm2bids_participantreport)
+  playout         = cfg_entry;
+  playout.tag     = 'layout';
+  playout.name    = 'Layouts';
+  playout.strtype = 's';
+  playout.num     = [0 Inf];
+  playout.val     = {def.opts.participantreport.layout};
+  playout.help    = { ...
+   ['Letters of the report layouts, one PDF each (empty - no report, unknown letters - default "SF"): ' ...
+    'M - magazine, S - sidebar, I - infographic, L - landscape, F - DZPG flyer (folded A4 sheet, duplex ' ...
+    'with flip on the short edge). ']};
 
   plang           = cfg_entry;
   plang.tag       = 'lang';
@@ -505,13 +510,17 @@ function dcm2bids = cat_conf_dcm2bids(expert)
   plang.strtype   = 's';
   plang.num       = [1 Inf];
   plang.val       = {strjoin(cellstr(def.opts.participantreport.lang),' ')};
-  plang.help      = {'Languages of the participant report (one PDF each, e.g. "en de"): en, de, es, fr, it, ru, ar, zh, ja. '};
+  plang.help      = {['Languages of the participant report, one PDF each (e.g. "en de"), or combined in one PDF ' ...
+    '(e.g. "de-en"): en, de, es, fr, it, ru, ar, zh, ja. ']};
 
   preport         = cfg_branch;
   preport.tag     = 'participantreport';
   preport.name    = 'Participant report';
-  preport.val     = {prun pvariant plang};
-  preport.help    = prun.help;
+  preport.val     = {playout plang};
+  preport.help    = { ...
+   ['Illustrated A4 report for the scanned person (brain images, surface, and some measures with reference ' ...
+    'values), saved only in the private directory (<BIDS>-private/<BIDS>/participantsreports/<Layout>-<lang>). ' ...
+    'Not for diagnostic purposes. See DCM2BIDS/readme.txt. ']};
 
   % quick surfaces of the segmented scan of each session (see cat_io_dcm2bids_pp_surf)
   surfrun         = cfg_menu;
@@ -560,6 +569,7 @@ function dcm2bids = cat_conf_dcm2bids(expert)
   surfpp.tag      = 'surf';
   surfpp.name     = 'Quick surfaces';
   surfpp.val      = {surfrun surfres surfred surfvert};
+  surfpp.hidden   = expert < 1;
   surfpp.help     = surfrun.help;
 
   dtimix          = cfg_menu;
@@ -580,11 +590,11 @@ function dcm2bids = cat_conf_dcm2bids(expert)
 
   protocolsubdirs         = cfg_menu;
   protocolsubdirs.tag     = 'protocolsubdirs';
-  protocolsubdirs.name    = 'Use subdirectories to separate protocols'; % (expert)';
+  protocolsubdirs.name    = 'Use subdirectories to separate protocols (expert)';
   protocolsubdirs.labels  = {'No','Yes'}; 
   protocolsubdirs.values  = {0,1};
   protocolsubdirs.val     = {def.opts.protocolsubdirs};
-  %protocolsubdirs.hidden  = expert < 1; 
+  protocolsubdirs.hidden  = expert < 1; 
   protocolsubdirs.help    = { ...
     'Use subdirectories to separate the protocols of the main protocol directories. '
     };
@@ -634,7 +644,7 @@ function dcm2bids = cat_conf_dcm2bids(expert)
   rslicemode.val    = {def.opts.render.slicemode};
   rslicemode.help   = {
    ['The slices are defined in MNI space using the affine registration of the session ' ...
-    '(from the SPM segmentation or an additional affine registration of an anatomical scan), ' ...
+    '(from the CAT-SEG-PVM segmentation or an additional affine registration of an anatomical scan), ' ...
     'either with the full affine transformation that also scales the brain to a similar size ' ...
     '(default) or only its rigid part that keeps the original size. Scans without registration ' ...
     'are not rendered (black tile marked by "no MNI"). ' ...
@@ -849,6 +859,7 @@ function dcm2bids = cat_conf_dcm2bids(expert)
   dsphenodict.ufilter = '.*\.(json|JSON)$';
   dsphenodict.num     = [0 1];
   dsphenodict.val     = {def.dataset.phenotypicdict};
+  dsphenodict.hidden  = expert<1;
   dsphenodict.help    = {
    ['JSON file for a common coding of the phenotypic tables of different studies, i.e. column names and values are ' ...
     'renamed (e.g. gender -> sex, weiblich -> F, CN -> NC). The default DCM2BIDS/studies/phenotype_dictionary.json ' ...
@@ -925,8 +936,15 @@ function dcm2bids = cat_conf_dcm2bids(expert)
   opts            = cfg_branch;
   opts.tag        = 'opts';
   opts.name       = 'Options';
-  opts.val        = {anonymize, tolerance, preprocessing, pplevel, dtimaps, dtimix, surfpp, catpp, preport, ...
-                      gzipi, gzipe, output, agelimit, dicomexport, exportmode, protocolsubdirs, subIDform, render, reportfig, reportxlsx};
+  opts.val        = { anonymize, tolerance, ...
+                      preprocessing, pplevel, dtimaps, dtimix, surfpp, catpp, ... 
+                      agelimit, ...
+                      exportmode, ...
+                      output, dicomexport, ...
+                      protocolsubdirs, subIDform, ...
+                      gzipi, gzipe, ...
+                      ... reports fields
+                      render, reportfig, preport, reportxlsx};
   opts.help       = {['Parameters to control the processing and output of ' ...
                       'the converted data and its export to BIDS. ']}; 
 

@@ -73,5 +73,17 @@
     "T": "Tesla, Stärke des Magnetfelds",
     "LRAPSI": "links, rechts, anterior (vorn), posterior (hinten), superior (oben), inferior (unten)"
   },
-  "Footer": "Automatischer Bericht von CAT für die Teilnehmenden der Studie {Study} ({Organization}, {Website}). MRT: {Institution}, {Address}. Dies ist kein ärztlicher Befund. Bei Fragen wenden Sie sich bitte an das Studienteam."
+  "Footer": "Automatischer Bericht von CAT für die Teilnehmenden der Studie {Study} ({Organization}, {Website}). MRT: {Institution}, {Address}. Dies ist kein ärztlicher Befund. Bei Fragen wenden Sie sich bitte an das Studienteam.",
+  "Flyer": {
+    "Greeting": "Hallo {Name},",
+    "GreetingAnonymous": "Liebe Studienteilnehmerin, lieber Studienteilnehmer,",
+    "Thanks": "vielen Dank für Ihre Teilnahme an unserer Studie! Mit Ihrer MRT-Untersuchung unterstützen Sie die Forschung für eine gesunde Psyche. In diesem Flyer zeigen wir Ihnen Bilder Ihres Gehirns und einige seiner Messwerte - zum Anschauen und Staunen.",
+    "SurfaceHead": "Ihr Gehirn in 3D",
+    "SurfaceText": "Die gefaltete Oberfläche Ihres Gehirns ist die Hirnrinde. Ihre Dicke (CT) unterscheidet sich zwischen den Regionen und verändert sich langsam im Laufe des Lebens.",
+    "AboutHead": "Über diesen Flyer",
+    "About": "Die Bilder und Werte wurden automatisch aus Ihren MRT-Daten berechnet und dienen nur der Veranschaulichung. Bei Fragen wenden Sie sich bitte an das Studienteam.",
+    "CATHead": "Über CAT",
+    "CAT": "Die Bilder wurden mit CAT (Computational Anatomy Toolbox) ausgewertet, einer frei verfügbaren Software des Universitätsklinikums Jena, die weltweit in der Hirnforschung zur Analyse von MRT-Bildern eingesetzt wird.",
+    "CATWeb": "neuro-jena.github.io/cat"
+  }
 }

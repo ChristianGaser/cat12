@@ -97,8 +97,9 @@ function out = cat_io_dcm2bids(job)
     job = rmfield(job,'dicts');
   end
   if isfield(job,'opts') && isfield(job.opts,'render') && ~isstruct(job.opts.render)
-    job.opts = rmfield(job.opts,'render'); 
-    job.opts.render = def.opts.render; 
+    ron = ~isempty(job.opts.render) && any(job.opts.render(:)); % (on/off of older batches)
+    job.opts = rmfield(job.opts,'render');
+    job.opts.render = def.opts.render; job.opts.render.run = double(ron);
   end
   job = cat_io_checkinopt(job,def);
   if isempty(job.data), return; end
@@ -170,10 +171,15 @@ function out = cat_io_dcm2bids(job)
 
   % check BIDS output settings
   if job.opts.output > 0
-    if job.opts.protocolsubdirs
-      job.BIDSsubdir = strjoin( [ {'BIDS'}; spm_file(Pprodictdirs,'basename') ] , '-');
-    else
-      job.BIDSsubdir = 'BIDS';
+    % BIDS directory with the names of the selected protocol directories
+    % (e.g. BIDS-DZPG3T), and "nonconform" for the export of all scans 
+    % (opts.output 3, i.e. also scans without conform protocol, e.g. 
+    % BIDS-DZPG3T-nonconform), otherwise BIDS (no protocol directories) 
+    pnam = {}; 
+    Pp = cellstr(Pprodictdirs); Pp = Pp(~cellfun('isempty',Pp)); if ~isempty(Pp), pnam = reshape(spm_file(Pp,'basename'),1,[]); end
+    job.BIDSsubdir = strjoin([{'BIDS'} pnam],'-');
+    if ~isempty(pnam) && job.opts.output == 3 && ~job.opts.protocolsubdirs
+      job.BIDSsubdir = [job.BIDSsubdir '-nonconform'];
     end
     % export of only the selected scans: own BIDS directory (with its private
     % and report directories) that is written again by each run
@@ -382,7 +388,7 @@ function out = cat_io_dcm2bids(job)
     % participant reports of the sessions (only in the private directory,
     % see cat_io_dcm2bids_participantreport), if not written by the 
     % packages (e.g. after the CAT preprocessing, see cat_io_dcm2bids_parallel)
-    if isfield(job.opts,'participantreport') && job.opts.participantreport.run && job.opts.output > 1 && ...
+    if isfield(job.opts,'participantreport') && ~isempty(cat_io_dcm2bids_participantreport('layouts',job)) && job.opts.output > 1 && ...
         ~(isfield(R,'reported') && R.reported)
       try
         cat_io_dcm2bids_participantreport('writeReports',Poutdir,job);
