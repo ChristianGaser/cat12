@@ -186,6 +186,7 @@
                   <li><a href="#faq_stats">Statistical analysis</a></li>
                   <li><a href="#faq_surf">Surface-based analysis</a></li>
                   <li><a href="#faq_roi">ROIs and atlases</a></li>
+                  <li><a href="#faq_dcm2bids">DCM2BIDS</a></li>
                 </ul>
               </li>
               <li><a href="#cite">Citing CAT</a></li>
@@ -3675,21 +3676,21 @@
             <p>Implementation of the DZPG Imaging Infrastructure group deliveries to harmonisation and pooling of MRI data across the DZPG imaging sites by a federated tool used by principal investigators (PIs) and data administrators.</p> 
             <p><b>AIMS:</b> The batch focuses on: (1) DICOM/BIDS import, (2) MR-protocols monitoring, (3) BIDS data organisation, (4) anonymisation, (5) quality assessment, (6) basic preprocessing, (7) report generation, and (8) anonymised DICOM export. 
 Import: Import of DICOMs requires DCM2NIIX software package, whereas the BIDS import requires protocol information provided by JSON sidecars. The data is imported into a “catDCM2BIDSdb” directory, which stores the converted NIFTI images, JSON sidecars, and preprocessing results.</p>
-            <p><b>Protocols:</b> Example protocols can be found in the “DCM2BIDS” subdirectory, where (DZPG) MRI sequences for structural, functional, and diffusion MRI are grouped in BIDS datatype subdirectories. Additional protocol directories can be set up for other projects with DICOM data; for example, to extract ADNI-like sequences. </p>
+            <p><b>Protocols:</b> Example protocols (ADNI4, DZPG3T, NKI-RS, NKI-TRT) can be found in the “DCM2BIDS/protocols” subdirectory, where the MRI sequences for structural, functional, and diffusion MRI are grouped in BIDS datatype subdirectories. Additional protocol directories can be set up for other projects with DICOM data; for example, to extract ADNI-like sequences. </p>
             <p><b>BIDS:</b> The organisation and coding of data depends on the selected anonymisation level. By default, scanned subjects use the DICOM patientID with a prefix coding site, scanner, manufacturer, and field-strength. For example, if one scans on a Siemens 3T scanner in Jena, the prefix would be 'sub-JenSI30T001'. Sessions use the scan date or the difference from the first scan, e.g. 'ses-20260815' or 'ses-m012'. The subject and file name are always included in the file name. Additionally, participants- and subject-sessions TSV files are generated. Dataset-specific information (e.g., author and license) and phenotypic CSV/TSV files (e.g. diagnosis information and test scores) can be attached, and require the first columns to align the subject and session with the imaging data. Although anonymisation routines are applied to these identifier columns, the user is responsible for data privacy! </p>
             <p><b>Anonymisation:</b> BIDS/DICOM data can be exported as either pseudo-anonymised or anonymised by running SPM defacing of anatomical images. The processing also removes other personal information from the header/JSON sidecars. Tables with personal information are stored in the BIDS-private directory, enabling users to track their data. </p>
             <p><b>Quality-assessment:</b> All images are evaluated for noise, inhomogeneity, resolution, and motion between volumes. These measures are rated according to the protocol settings to facilitate easy evaluation and averaging into overall ratings for sessions, subjects, and centres. In addition to image quality, the position and rotation in relation to the MNI origin and the overlap of the brain mask are evaluated to detect outliers and systematic misplacements. Ratings are stored under “derivatives/catDCM2BIDS”. </p>
             <p><b>Preprocessing:</b> Due to the highly divergent usage of tools (and versions) across studies and centres, the pre-processing is limited to basic fast processing. It is used for quality assessment and to provide a quick overview of the dataset. Although the data can be exported and analysed, the results should be treated with caution, and more precise techniques are recommended. </p>
-            <p><b>Reports:</b> To export results for further evaluation, CSV/TSV tables can be created. In addition, various A4 figures are created for reviewing images by data type, subject and study. </p>
+            <p><b>Reports:</b> To export results for further evaluation, CSV/TSV tables can be created, which are also saved as one Excel file with colored quality ratings (report_&lt;BIDS&gt;.xlsx). In addition, various A4 figures are created for reviewing images by data type, subject and study. An optional illustrated participant report for the scanned person (brain images, surface, and some measures, in several languages) is saved only in the private directory. </p>
             <p><b>Export:</b> In addition to the BIDS export, the DICOM data can also be anonymised and exported for an external archive or a pool protocol that conforms to the DICOM standard. </p>
 
             <h3 id="cD2Bgui">catDCM2BIDS GUI</h3>
             <p>The batch can be found in the SPM Batch window under:</p>
             <p><a class="function" href = "matlab:spm_jobman('interactive','','spm.tools.cat.dcm2bids');">SPM > Toolboxes > CAT > DICOM2BIDS</a></p>
             <p>where essential batch settings can be controlled via the (expert) GUI and are stored in cat_io_dcm2bids_defaults.m file.</p>
-            <p>Select the Input Directories and specify the directory with your DICOM (or BIDS) data. Next, select the Output Directory. You can specify the name of your database in the Study Directory.</p>
-In Dictionary Files, you can select a directory that includes JSON files that specify relevant MR sequence parameters to monitor the type of your scans. For instance, you can find the T1w, DWI and rs-fMRI consensus protocols of the DZPG in the CAT/DCM2BIDS subdirectory. 
-            <p>The Dataset Descriptor allows adding additional information for the BIDS dataset description such as the authors and license. There are further options that are explained in the help window of the batch.</p>
+            <p>Select the Input Directories and specify the directory with your DICOM (or BIDS) data. Next, select the Output Directory. You can specify the name of your database in the Database Directory.</p>
+In the Study setup, you can select a protocol directory that includes JSON files that specify relevant MR sequence parameters to monitor the type of your scans. For instance, you can find the T1w, DWI and rs-fMRI consensus protocols of the DZPG in the CAT/DCM2BIDS/protocols/DZPG3T subdirectory. 
+            <p>The Study setup also allows adding additional information for the BIDS dataset description such as the authors and license, and phenotypic tables of the sessions (see the templates and examples in CAT/DCM2BIDS/studies and CAT/DCM2BIDS/readme.txt). There are further options that are explained in the help window of the batch.</p>
             <p>The most relevant field is the Output  level of the Options menu, where you can select three possible processing levels. Option 1, “only JSON”,  imports the data without converting DICOMs to NIfTI. It is useful when you want to get a quick overview of your data to check if the protocol fits the requirements and to extract the protocol information to define your one setup.. Use option 2 to import, convert and quickly process the data of the specified protocol only, and option 3 for all the protocols.</p>
             <p>There is a field for DICOM export that can be used to export, share and store the anonymised data. As it only includes part of the DICOMs (e.g. no localiser, 2D data etc.) it should not be used to archive the complete RAW data! 
 Click on the green play button to run the batch. If it’s gray, fill in the required fields, like the input or output directory.</p>
@@ -3698,7 +3699,7 @@ Click on the green play button to run the batch. If it’s gray, fill in the req
             <p>There is also a sidecar directory catDCM2BIDSdb-tables with protocol, site, and subjects tables, as well as directories with other collected protocols.</p>
             
             <h3 id="cD2Bsetup">Setup of own Protocols</h3>
-            <p>In the CAT/DCM2BIDS/DZPG[37]T” directories, we have stored consensus protocols for anatomical, diffusion and functional data ordered by BIDS datatype. Each protocol is stored as a JSON-file containing the most relevant consensus parameters that have to be monitored. Fields that start with an “_” are ignored. For the quality assessment (QA), an additional file with the prefix “qc” is used, including the best-worst case definitions of the quality measures (see QC).</p>
+            <p>In the “CAT/DCM2BIDS/protocols” directories (e.g. DZPG3T), we have stored consensus protocols for anatomical, diffusion and functional data ordered by BIDS datatype. Each protocol is stored as a JSON-file containing the most relevant consensus parameters that have to be monitored. Fields that start with an “_” are ignored. For the quality assessment (QA), an additional file with the prefix “qc” is used, including the best-worst case definitions of the quality measures (see QC).</p>
             
 
 
@@ -3820,6 +3821,20 @@ Click on the green play button to run the batch. If it’s gray, fill in the req
             <details id="faq_neuromorphometrics">            
               <summary><span class="subhead">If I use atlas ROI tools in CAT there are two different Neuromorphometric atlases listed. Which one should I use?</span></summary>
               SPM provides the Neuromorphometric atlas in the MNI space that is used in SPM. Please take care that you always use the atlases that are in CAT MNI152NLin2009cAsym space. These are indicated by a leading "CAT_" in the name.
+            </details>
+
+            <h3 id="faq_dcm2bids">DCM2BIDS</h3>
+
+            <details id="faq_dcm2bids_anon">
+              <summary><span class="subhead">Import of anonymized data: what does the DICOM header need at least?</span></summary>
+              DCM2BIDS defines subjects, sessions, sites, and scan types by DICOM fields. Strong anonymization (e.g. by Orthanc or PACS exports) often removes them, and the import prints a warning for such scans. Please keep (or set before the import, e.g. with pydicom or dcmodify) at least:
+              <ul>
+                <li><b>PatientID</b>: one pseudonym per person, i.e. without session information (e.g. "Sub01" and not "Sub01_1" and "Sub01_2", which would be two subjects).</li>
+                <li><b>Study date</b> (StudyDate, AcquisitionDate/-DateTime): defines the sessions. Without dates (and StudyID) all studies of a subject become one session. Real dates can be replaced by pseudo dates from 1850 to 1949, which are handled as shifted dates (sessions labelled by the time since the first session), e.g. 1900-01-01 for the first session and the real interval (or one week) for the next one.</li>
+                <li><b>DeviceSerialNumber</b> (a pseudo value is fine, but one per scanner) and <b>InstitutionAddress</b> ("Street,City,..."): the site label is built from the city, manufacturer, and field strength (e.g. HalSI30T). Without serial number all such scanners share one site (e.g. UnkSI30T).</li>
+                <li><b>ProtocolName</b> or <b>SeriesDescription</b>: without both, the sequence name is used (e.g. seq-tfl3d1_256ns) and the BIDS type is estimated from the sidecar (timing, sequence, image type) or the closest protocol. This works for common T1w, BOLD, DWI, and field maps, but localizers and scouts cannot be identified by name and the protocol test is less reliable, i.e. please check the scans table of the database (catDCM2BIDSdb-tables). A single EPI volume before an EPI time series of the same geometry becomes its SBRef. BOLD scans get the task "other" (only motion and tSNR, no connectivity) and the phase-encoding direction is often missing (no distortion correction). Protocol definitions of the site (e.g. sequence name, TR, and number of volumes with the task in the protocol name) give the right names.</li>
+              </ul>
+              Optional are PatientSex and PatientAge (or PatientBirthDate) for the participants table, otherwise use a phenotypic table.
             </details>
 
             <details id="faq_roi_units">            

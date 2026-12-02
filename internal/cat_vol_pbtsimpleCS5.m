@@ -12,9 +12,10 @@ function [Ygmt,Ypp,Yp0] = cat_vol_pbtsimpleCS5(Yp0,vx_vol,opt)
 %   vx_vol  .. voxel-size (in mm, default=1)
 %   opt     .. parameter structure
 %
-%    .levels (integer; default=2)
+%    .levels (integer; default=1)
 %      Number of dual distance estimations to reduce sampling effects
-%      (scaled by the voxel size, i.e., 2 at 0.5 mm, 5 at 0.8 mm, 8 at 1 mm).
+%      (scaled by the voxel size, i.e., 2 at 0.5 mm, 3 at 0.8 mm, 4 at 1 mm;
+%      more levels gave no improvement).
 %
 %    .range (real value <=0.45; default=0.45)
 %      Offset range of the multiple distance levels (PVE limits of the
@@ -30,7 +31,7 @@ function [Ygmt,Ypp,Yp0] = cat_vol_pbtsimpleCS5(Yp0,vx_vol,opt)
 %      Reconstruction of blurred gyri besides blurred sulci (tuned down in
 %      noisy, blurred or low resolution data to avoid topology defects).
 %
-%    .medfs ([processingResolution filterSize] default [2 2])
+%    .medfs ([processingResolution filterSize] default [1 2])
 %      Median filter of the thickness map at the given resolution (mm) with
 %      filterSize iterations (0 - no filtering).
 %
@@ -43,11 +44,19 @@ function [Ygmt,Ypp,Yp0] = cat_vol_pbtsimpleCS5(Yp0,vx_vol,opt)
 %
 %    .verb (0-no, 1-yes)
 %
-%  Changes to cat_vol_pbtsimpleCS4 (RD/Claude 20261129):
+%  Changes to cat_vol_pbtsimpleCS4 (RD/Claude 20261129, tested on Rusak
+%  GT and CAT-SPM-PVM label maps, 0/0.05/0.1/0.5/1.0 mm atrophy):
 %   * integer number of distance levels (CS4 used 5.12 levels at 0.8 mm,
 %     i.e., only 98% of the distance weights => thickness underestimation)
+%     and less levels (2-4, about 20% faster without accuracy loss)
+%   * thickness: mean of the WM- and CSF-based PBT maps where they agree,
+%     minimum only in blurred sulci/gyri (CS4: always minimum => bias)
+%   * position: distance ratio where the distances fit to the thickness
+%     (CS4: central surface shifted ~0.3 mm towards the WM)
+%   * median filter at medfs(1) mm with medfs(2) iterations as documented
+%     (CS4 used medfs(2) mm, i.e., 2 mm) with a fast median reduction
+%     (cat_vol_resize 'median' is very slow)
 %   * NaN-safe ORNLM filtering (independent of the cat_ornlm NaN handling)
-%   * fast median reduction (cat_vol_resize 'median' ~10x slower)
 %   * Euclidean distances for the endpoint correction (quasi-eikonal
 %     without speed map), removed dead code and no-op lines
 %
@@ -66,12 +75,12 @@ function [Ygmt,Ypp,Yp0] = cat_vol_pbtsimpleCS5(Yp0,vx_vol,opt)
   % Final tests with the following subjects are important :
   %  Collins, HR075, 4397, OASIS031 (WMHs), BUSS02 (Child), BWPT (Phantom),
   %  NISALS_UTR (PVEs), ADHD200NYC (LowQuality/Motion), Rusak (atrophy)
-  def.levels     = 2;      % number of dual distance estimates (scaled by voxel size)
+  def.levels     = 1;      % number of dual distance estimates (scaled by voxel size)
   def.range      = .45;    % range extension for the *first* boundary (0.2-0.45)
   def.rangeE     = .45;    % range extension for the *second* boundary (0.2-0.45)
   def.NBVC       = 1;      % blood vessel correction
   def.gyrusrecon = 1;      % use PBT also to reconstruct gyri
-  def.medfs      = [2 2];  % [processingResolution filterSize] of the thickness median filter
+  def.medfs      = [1 2];  % [processingResolution filterSize] of the thickness median filter
   def.verb       = 0;      % be verbose
   def.eidist     = 1;      % quasi-eikonal distance
   def.wmnoise    = 0;      % noise level
@@ -79,7 +88,7 @@ function [Ygmt,Ypp,Yp0] = cat_vol_pbtsimpleCS5(Yp0,vx_vol,opt)
 
   vxs        = mean(vx_vol);
   opt.vxs    = vxs;
-  opt.levels = max(1,min(8,round(opt.levels * (2*vxs)^2)));
+  opt.levels = max(2,min(8,round(opt.levels * (2*vxs)^2)));
 
   % partial volume effect size in voxel to control the PVE correction and
   % the range (avoid thickness overestimation in blurred gyri)
@@ -141,7 +150,10 @@ function [Ygmt,Ypp,Yp0] = cat_vol_pbtsimpleCS5(Yp0,vx_vol,opt)
 
 
   %% minimum thickness map that represents both the sulcus and the gyrus reconstruction
-  Ygmt0 = min(Ygmtw0,Ygmtc0);
+  %  The minimum avoids overestimation in blurred sulci/gyri but underestimates
+  %  in regular regions, where we use the mean if both maps agree (<2 voxels).
+  Ygmtd = abs(Ygmtw0 - Ygmtc0);
+  Ygmt0 = min(Ygmtw0,Ygmtc0) + max(0, 1 - Ygmtd/2) .* Ygmtd/2; clear Ygmtd
   if opt.medfs(2) > 0
     Ygmt0m = medfilter(Ygmt0, Yp0, opt.medfs(1), opt.medfs(2), vxs);
     Ygmt0  = Ygmt0m .* (Ygmt0m>=.25)  +  cat_vol_approx(Ygmt0m,'rec',2) .* (Ygmt0m<.25); clear Ygmt0m
@@ -199,11 +211,8 @@ function [Ygmt,Ypp,Yp0] = cat_vol_pbtsimpleCS5(Yp0,vx_vol,opt)
       cat_vol_smooth3X(1 - (( cat_vol_smooth3X(Yp0r,2)-Yp0r)>-.125) );
     Ygsr = cat_vol_smooth3X( cat_vol_resize(Ygsr,'dereduceV',resR) );
 
-    % position maps
-    % Yppg - gyrus map with further weighting to avoid bridges
-    % Ypps - sulcus map
-    Yppg = min(1, max( 0 , max(Yp0>2.5, (Yp0>1.5) .* 1 - ( min(Ywd0,Ygmt0-Ycd0) ./ max(eps,Ygmt0)))));
-    Ypps = min(1, max( 0 , max(Yp0>2.5, (Yp0>1.5) .*       min(Ycd0,Ygmt0-Ywd0) ./ max(eps,Ygmt0))));
+    % position maps of the gyrus (Yppg) and sulcus (Ypps) reconstruction
+    [Ypps,Yppg] = posmaps(Yp0,Ycd0,Ywd0,Ygmt0);
 
     % refine Ypps map to avoid blurring of small sulci
     Yppx = ((cat_vol_smooth3X( Ypps , 2) - Ypps)*2).^2 .*(Ywd0>1) .* (Ycd0>1);
@@ -217,7 +226,7 @@ function [Ygmt,Ypp,Yp0] = cat_vol_pbtsimpleCS5(Yp0,vx_vol,opt)
     Ypp  = Yppg.*Ygsr + (1-Ygsr).*Ypps;
   else
     % only sulcus reconstruction
-    Ypp  = min(1, max( 0 , max(Yp0>2.5, (Yp0>1.5) .* min(Ycd0,Ygmt0-Ywd0) ./ max(eps,Ygmt0))));
+    Ypp  = posmaps(Yp0,Ycd0,Ywd0,Ygmt0);
   end
 
 
@@ -238,6 +247,20 @@ function [Ygmt,Ypp,Yp0] = cat_vol_pbtsimpleCS5(Yp0,vx_vol,opt)
 
   % final scaling of the thickness map
   Ygmt = Ygmt0 * vxs;
+end
+% ======================================================================
+function [Ypps,Yppg] = posmaps(Yp0,Ycd,Ywd,Ygmt)
+%posmaps. Position maps of the sulcus (Ypps, WM anchored) and gyrus (Yppg,
+% CSF anchored) reconstruction by the PBT thickness Ygmt. Where the sum of
+% the distances fits to the thickness (no blurred sulcus/gyrus) the simple
+% distance ratio is used (avoids a shift of the central surface towards the
+% WM by thickness underestimation).
+  w    = min(1,max(0,((Ycd+Ywd) ./ max(eps,Ygmt) - 1) / .5));
+  Ydr  = (Yp0>1.5) .* Ycd ./ max(eps,Ycd+Ywd);
+  Ypps = (1-w).*Ydr + w.*(Yp0>1.5) .* min(Ycd,Ygmt-Ywd) ./ max(eps,Ygmt);
+  Yppg = (1-w).*Ydr + w.*((Yp0>1.5) - min(Ywd,Ygmt-Ycd) ./ max(eps,Ygmt));
+  Ypps = min(1,max(0,max(Yp0>2.5,Ypps)));
+  Yppg = min(1,max(0,max(Yp0>2.5,Yppg)));
 end
 % ======================================================================
 function Y = ornlm0(Y,h,sharpen,Ymsk)

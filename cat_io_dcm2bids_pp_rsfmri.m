@@ -2,6 +2,8 @@ function varargout = cat_io_dcm2bids_pp_rsfmri(action,varargin)
 %cat_io_dcm2bids_pp_rsfmri. Basic preprocessing of resting-state fMRI.
 %  Quality and functional connectivity measures of each resting-state BOLD
 %  scan (task rest, not task fMRI) of a session with at least 100 volumes,
+%  and only the quality measures (1-4) of BOLD scans of unknown task 
+%  (task-other, e.g. of anonymized data without protocol name), 
 %  with the parameters of the 
 %  preprocessing level opts.pplevel (see levelParameters in 
 %  cat_io_dcm2bids_pp_anat, i.e. the resolution and settings of SCOPE, and only
@@ -77,12 +79,16 @@ end
 function processSession(Pdbnii,Vjson,datatype,suffix,BIDSpathd,BIDSfile,opts)
 %processSession. Measures of the resting-state BOLD scans of a session 
 %  (task rest, also resting or rs of BIDS inputs, i.e. not task fMRI, see 
-%  the help of this file) with the database images Pdbnii, sidecars Vjson, BIDS
-%  datatype and suffix, derivatives directory BIDSpathd, and BIDS file of
-%  all scans of the session.
+%  the help of this file) and the quality measures of the BOLD scans of 
+%  unknown task (task-other, after the resting-state scans) with the 
+%  database images Pdbnii, sidecars Vjson, BIDS datatype and suffix, 
+%  derivatives directory BIDSpathd, and BIDS file of all scans of the 
+%  session.
   bold = find(strcmp(datatype,'func') & strcmp(suffix,'bold') & ~cellfun('isempty',Pdbnii) & ...
     ~cellfun('isempty',BIDSfile)); 
-  bold = bold(~cellfun('isempty',regexpi(BIDSfile(bold),'_task-(rest[a-z]*|rs(fmri)?)_','once'))); % resting state only (not task fMRI)
+  istask = @(re) bold(~cellfun('isempty',regexpi(BIDSfile(bold),re,'once'))); 
+  rest = istask('_task-(rest[a-z]*|rs(fmri)?)_');                 % resting state (not task fMRI)
+  bold = [rest istask('_task-other_')];                          % and unknown task (only quality measures)
   if isempty(bold), return; end
   A = cat_io_dcm2bids_pp_anat('sessionAnat',Pdbnii,datatype,suffix);
   if ~isempty(A) % BIDS file of the segmented scan (e.g. for the rendering), also of another session
@@ -97,7 +103,7 @@ function processSession(Pdbnii,Vjson,datatype,suffix,BIDSpathd,BIDSfile,opts)
   end
   for i = bold
     try
-      processScan(i,Pdbnii,Vjson,datatype,suffix,A,BIDSpathd{i},BIDSfile{i},opts,~p.onescan || isequal(i,first));
+      processScan(i,Pdbnii,Vjson,datatype,suffix,A,BIDSpathd{i},BIDSfile{i},opts,~p.onescan || isequal(i,first),ismember(i,rest));
     catch e
       cat_io_cprintf('err','%60s : rs-fMRI failed: %s (%s, line %d)\n',scanName(BIDSfile{i}), ...
         e.message,e.stack(1).name,e.stack(1).line);
@@ -105,9 +111,10 @@ function processSession(Pdbnii,Vjson,datatype,suffix,BIDSpathd,BIDSfile,opts)
   end
 end
 % =========================================================================
-function processScan(i,Pdbnii,Vjson,datatype,suffix,A,BIDSpathd,BIDSfile,opts,compute)
+function processScan(i,Pdbnii,Vjson,datatype,suffix,A,BIDSpathd,BIDSfile,opts,compute,fc)
 %processScan. Measures of the BOLD scan i of the session (see
-%  processSession), that are skipped if the results of the same or a lower
+%  processSession, without functional connectivity for fc false, i.e. 
+%  scans of unknown task), that are skipped if the results of the same or a lower
 %  preprocessing level exist (besides opts.rerun, see levelUpdate in
 %  cat_io_dcm2bids_pp_anat). Without compute, only existing results are
 %  exported (results of older versions are processed again, as well as
@@ -132,7 +139,7 @@ function processScan(i,Pdbnii,Vjson,datatype,suffix,A,BIDSpathd,BIDSfile,opts,co
     end
     Pu = cat_io_dcm2bids_helper('prepNii',{P},opts,0);
     try
-      [J,C,Ymap] = estimateMeasures(i,Pu{1},Prp,Pdbnii,Vjson,datatype,suffix,A,opts);
+      [J,C,Ymap] = estimateMeasures(i,Pu{1},Prp,Pdbnii,Vjson,datatype,suffix,A,opts,fc);
     catch e
       cat_io_dcm2bids_helper('prepNiigz',Pu,opts); rethrow(e);
     end
@@ -178,8 +185,13 @@ function processScan(i,Pdbnii,Vjson,datatype,suffix,A,BIDSpathd,BIDSfile,opts,co
   Q = J.qc; F = J.connectivity;
   qualityRatings(fullfile(BIDSpathd,['catDCM2BIDSqc_' bnam '.json']),Q,opts);
   cens = ''; if isfield(Q,'censored_pct'), cens = sprintf(', %0.0f%% censored',Q.censored_pct); end % (level 0)
-  fprintf('%60s : rs-fMRI FD %0.2f mm (%0.0f%% > 0.5%s), tSNR %0.0f, GCOR %0.3f, segregation %0.2f, %s\n', ...
-    scanName(BIDSfile),Q.FD_mean,Q.FD_pct05,cens,Q.tSNR,F.GCOR,F.segregation,J.method.distortion_correction);
+  if isfinite(F.GCOR)
+    fcs = sprintf('GCOR %0.3f, segregation %0.2f',F.GCOR,F.segregation); 
+  else
+    fcs = 'no connectivity (unknown task)'; 
+  end
+  fprintf('%60s : rs-fMRI FD %0.2f mm (%0.0f%% > 0.5%s), tSNR %0.0f, %s, %s\n', ...
+    scanName(BIDSfile),Q.FD_mean,Q.FD_pct05,cens,Q.tSNR,fcs,J.method.distortion_correction);
 end
 % =========================================================================
 function qualityRatings(Pqcj,Q,opts)
@@ -201,8 +213,9 @@ function qualityRatings(Pqcj,Q,opts)
   cat_io_json(Pqcj,J);
 end
 % =========================================================================
-function [J,C,Ymap] = estimateMeasures(i,P,Prp,Pdbnii,Vjson,datatype,suffix,A,opts)
+function [J,C,Ymap] = estimateMeasures(i,P,Prp,Pdbnii,Vjson,datatype,suffix,A,opts,fc)
 %estimateMeasures. Measures of the (unzipped) image P of the BOLD scan i 
+%  (without the nuisance regression and connectivity (5-6) for fc false)
 %  with the realignment (motion parameters) Prp of the QC, i.e. of its
 %  realigned volumes resliced in memory (see realignedVolumes in 
 %  cat_io_dcm2bids_helper): result structure J (JSON, with the
@@ -271,47 +284,51 @@ function [J,C,Ymap] = estimateMeasures(i,P,Prp,Pdbnii,Vjson,datatype,suffix,A,op
       Q.censored_pct = 100 * mean(~keep);
     end
   end
-  dR = [zeros(1,6); diff(rpm)];
-  if d.motion == 24, Xn = [rpm rpm.^2 dR dR.^2]; else, Xn = rpm; end
-  if any(wm),  Xn = [Xn mean(Y(:,wm),2)];  end
-  if any(csf), Xn = [Xn mean(Y(:,csf),2)]; end
-  Xn = (Xn - mean(Xn,1)) ./ max(eps,std(Xn,0,1));
-  K  = floor(2 * T * TR * 0.01);                            % DCT components below 0.01 Hz
-  Xd = spm_dctmtx(T,K + 1);
-  X  = single([Xd (1:T)' / T Xn]);
-  Yg = Y(:,gm); clear Y
-  Yg = Yg - X * (X(keep,:) \ Yg(keep,:));
-  if isfinite(d.lowpass)
-    if ~all(keep), t = (1:T)'; Yg(~keep,:) = interp1(t(keep),Yg(keep,:),t(~keep),'linear','extrap'); end
-    Yg = lowpass(Yg,TR,d.lowpass);
-  end
-  Yg = Yg(keep,:);
-
-  % (6) functional connectivity
-  Z  = Yg ./ max(eps,sqrt(sum(Yg.^2,1)));                   % unit norm (zero mean after the regression)
-  N  = struct('GCOR',double(sum(mean(Z,2).^2)),'within',nan,'between',nan,'segregation',nan,'parcels',0);
-  [names,net,nets] = networks(parc);
-  pg = par(gm); np = numel(net); TS = nan(size(Yg,1),np,'single');
-  for p = 1:np
-    v = pg == p;
-    if nnz(v) >= 5, TS(:,p) = mean(Yg(:,v),2); end
-  end
-  ok = all(isfinite(TS),1);
-  if nnz(ok) > 2
-    R  = nan(np); R(ok,ok) = atanh(min(0.999999,corrcoef(double(TS(:,ok))))); R(1:np+1:end) = nan;
-    up = triu(true(np),1) & isfinite(R); same = net(:) == net(:)';
-    N.within  = mean(R(up & same)); N.between = mean(R(up & ~same));
-    N.segregation = (N.within - N.between) / N.within;
-    N.parcels = nnz(ok);
-    for ni = 1:numel(nets)
-      N.network.(nets{ni}) = mean(R(up & net(:) == ni & net(:)' == ni));
+  N  = struct('GCOR',nan,'within',nan,'between',nan,'segregation',nan,'parcels',0);
+  if fc
+    dR = [zeros(1,6); diff(rpm)];
+    if d.motion == 24, Xn = [rpm rpm.^2 dR dR.^2]; else, Xn = rpm; end
+    if any(wm),  Xn = [Xn mean(Y(:,wm),2)];  end
+    if any(csf), Xn = [Xn mean(Y(:,csf),2)]; end
+    Xn = (Xn - mean(Xn,1)) ./ max(eps,std(Xn,0,1));
+    K  = floor(2 * T * TR * 0.01);                            % DCT components below 0.01 Hz
+    Xd = spm_dctmtx(T,K + 1);
+    X  = single([Xd (1:T)' / T Xn]);
+    Yg = Y(:,gm); clear Y
+    Yg = Yg - X * (X(keep,:) \ Yg(keep,:));
+    if isfinite(d.lowpass)
+      if ~all(keep), t = (1:T)'; Yg(~keep,:) = interp1(t(keep),Yg(keep,:),t(~keep),'linear','extrap'); end
+      Yg = lowpass(Yg,TR,d.lowpass);
     end
-    C = [{'parcel'} names(:)'; names(:) num2cell(R)];
+    Yg = Yg(keep,:);
+
+    % (6) functional connectivity
+    Z  = Yg ./ max(eps,sqrt(sum(Yg.^2,1)));                   % unit norm (zero mean after the regression)
+    N.GCOR = double(sum(mean(Z,2).^2));
+    [names,net,nets] = networks(parc);
+    pg = par(gm); np = numel(net); TS = nan(size(Yg,1),np,'single');
+    for p = 1:np
+      v = pg == p;
+      if nnz(v) >= 5, TS(:,p) = mean(Yg(:,v),2); end
+    end
+    ok = all(isfinite(TS),1);
+    if nnz(ok) > 2
+      R  = nan(np); R(ok,ok) = atanh(min(0.999999,corrcoef(double(TS(:,ok))))); R(1:np+1:end) = nan;
+      up = triu(true(np),1) & isfinite(R); same = net(:) == net(:)';
+      N.within  = mean(R(up & same)); N.between = mean(R(up & ~same));
+      N.segregation = (N.within - N.between) / N.within;
+      N.parcels = nnz(ok);
+      for ni = 1:numel(nets)
+        N.network.(nets{ni}) = mean(R(up & net(:) == ni & net(:)' == ni));
+      end
+      C = [{'parcel'} names(:)'; names(:) num2cell(R)];
+    end
   end
   p = cat_io_dcm2bids_pp_anat('levelParameters',opts.pplevel); [nuis,lp] = denoisingFields(d);
   J.method = struct('level',opts.pplevel,'version',p.version,'volumes',T,'RepetitionTime',TR,'distortion_correction',dc,'masks',mask, ...
     'nuisance',nuis,'lowpass',lp,'parcellation','Schaefer2018 100 parcels, 17 networks (CAT), 7 networks of Yeo 2011', ...
     'coregistration',Qc);
+  if ~fc, J.method.connectivity = 'none (unknown task, only the quality measures)'; end
   if ~isempty(A), J.method.T1w = A.bids; J.method.T1w_other_session = isfield(A,'other') && A.other; end
   J.coreg = M; % world space of the scan to the world space of the T1w
   J.qc = Q;

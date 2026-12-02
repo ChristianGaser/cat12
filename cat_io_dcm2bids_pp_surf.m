@@ -28,8 +28,9 @@ function varargout = cat_io_dcm2bids_pp_surf(action,varargin)
 %        the GM region of the vertices (without the vertices of the medial
 %        wall, i.e. of the filled structures or without thickness)
 %    (5) absolute mean curvature (CAT_DumpCurv, in degrees, averaged over 
-%        3 mm) and sulcal depth (distance to the convex hull of the 
-%        hemisphere in mm, see hullDepth) of the vertices
+%        3 mm and smoothed by a heat kernel of 5.2 mm FWHM, i.e. about 6 mm
+%        in total, see curvatureFWHM) and sulcal depth (distance to the
+%        convex hull of the hemisphere in mm, see hullDepth) of the vertices
 %    (6) regional values of the cortical regions (Desikan-Killiany regions
 %        of lotter2025): mean thickness, intensity, curvature, and depth,
 %        area (sum), and number of vertices, and the global values of each
@@ -106,8 +107,16 @@ end
 % =========================================================================
 function v = surfVersion
 %surfVersion. Version of the surface values (results of other versions are
-%  processed again).
-  v = 3;
+%  processed again; 4: smoother curvature, see curvatureFWHM).
+  v = 4;
+end
+% =========================================================================
+function f = curvatureFWHM
+%curvatureFWHM. FWHM in mm of the heat kernel of the absolute mean
+%  curvature (CAT_DumpCurv) in addition to its 3 mm average, i.e. about 
+%  twice its filter size (sqrt(6^2 - 3^2) = 5.2 mm for 6 mm in total) for
+%  a more stable folding pattern of the quick surfaces.
+  f = 5.2;
 end
 % =========================================================================
 function o = thicknessOffset(res)
@@ -152,7 +161,7 @@ function J = processScan(A,opts,Pjson,Pwork)
   Ywall = single(cat_vol_morph(Yfill,'dd',1,vx)); % (medial wall, not cortex)
   res   = opts.surf.res; dt(1) = toc(t);
 
-  side = {'lh','rh'}; T = cat_io_dcm2bids_pp_anat('atlasTable','lotter2025_aparc'); G = struct(); R = struct(); nf = [0 0];
+  side = {'lh','rh'}; T = cat_io_dcm2bids_pp_anat('atlasTable','lotter2025_aparc'); G = struct(); R = struct(); nf = [0 0]; rp = [false false];
   cortex = T.id(ismember(T.lobe,{'frontal','temporal','parietal','occipital','cingulate','insula'}));
   for si = 1:2
     % (1) label map of the hemisphere at the resolution res
@@ -173,7 +182,7 @@ function J = processScan(A,opts,Pjson,Pwork)
     CS = loadSurf(Pcs);
     nf(si) = max(20000,round(2 * sum(faceArea(CS)) / opts.surf.reduction));
     if nf(si) < size(CS.faces,1)
-      cat_system(sprintf('CAT_SurfReduce -ratio %d "%s" "%s"',nf(si),Pcs,Pcs),0); CS = loadSurf(Pcs);
+      [CS,fb] = reduceSurf(Pcs,Pcs,nf(si)); rp(si) = rp(si) | fb;
     end
     nf(si) = size(CS.faces,1); dt(3) = dt(3) + toc(t); t = tic;
 
@@ -191,7 +200,7 @@ function J = processScan(A,opts,Pjson,Pwork)
 
     % (5) absolute mean curvature and sulcal depth
     Pcu = fullfile(Pwork,[side{si} '.curvature']);
-    cat_system(sprintf('CAT_DumpCurv "%s" "%s" 0 0 1',Pcs,Pcu),0); 
+    cat_system(sprintf('CAT_DumpCurv "%s" "%s" 0 %g 1',Pcs,Pcu,curvatureFWHM),0); 
     cu  = double(cat_io_FreeSurfer('read_surf_data',Pcu)); cu = cu(:);
     sd  = hullDepth(CS.vertices);
 
@@ -209,20 +218,19 @@ function J = processScan(A,opts,Pjson,Pwork)
 
     % (7) reduced surface with the values of the nearest vertex
     Pst = fullfile(Pwork,[side{si} '.reduced.gii']);
-    cat_system(sprintf('CAT_SurfReduce -ratio %d "%s" "%s"',round(2 * opts.surf.reduce),Pcs,Pst),0);
-    CR  = loadSurf(Pst); ni = dsearchn(CS.vertices,CR.vertices);
+    [CR,fb] = reduceSurf(Pcs,Pst,round(2 * opts.surf.reduce)); rp(si) = rp(si) | fb; ni = dsearchn(CS.vertices,CR.vertices);
     GR  = gifti(struct('vertices',single(CR.vertices),'faces',int32(CR.faces),'cdata',single([th(ni) in(ni) cu(ni) sd(ni) lab(ni)])));
     save(GR,surfFile(Pjson,side{si}),'GZipBase64Binary'); %#ok<USENS> (save method of gifti)
     dt(4) = dt(4) + toc(t);
   end
   if ~keep, rmdir(Pwork,'s'); end
 
-  J.method = struct('version',surfVersion,'resolution',res,'reduction',opts.surf.reduction,'faces',nf, ...
+  J.method = struct('version',surfVersion,'resolution',res,'reduction',opts.surf.reduction,'faces',nf,'reducepatch',rp, ...
     'surface','marching cubes of the PBT position map without topology correction (CAT_VolMarchingCubes -fast, CAT_SurfReduce)', ...
     'thickness','projection-based thickness (cat_vol_pbtsimpleCS4) at the central surface','thickness_offset',thicknessOffset(res), ...
     'intensity','bias-corrected T1w scaled to CSF 1/3, GM 2/3, and WM 1 at the central surface', ...
     'folding_correction','CAT_SurfCorrectThicknessFolding (Demirci et al. 2025; thickness slope 1, intensity slope 0)', ...
-    'curvature','absolute mean curvature in degrees (averaged over 3 mm, CAT_DumpCurv)', ...
+    'curvature',sprintf('absolute mean curvature in degrees (averaged over 3 mm and smoothed with %g mm FWHM, CAT_DumpCurv)',curvatureFWHM), ...
     'depth','sulcal depth as distance to the convex hull of the hemisphere in mm', ...
     'atlas','lotter2025_aparc (CAT, nearest GM region of the vertices, cortical regions)','wmnoise',wmnoise, ...
     'reduce',opts.surf.reduce,'surface_data',{{'thickness','intensity','curvature','depth','ROIid'}}, ...
@@ -269,6 +277,25 @@ function [Yi,Mi] = interpCrop(Y,M,bb,res)
   F  = griddedInterpolant(Yc,'cubic','nearest');
   Yi = single(F(g));
   Mi = M * [eye(3) bb(1,:)' - 1; 0 0 0 1] * [diag(1 ./ f) (0.5 - 0.5 ./ f)'; 0 0 0 1];
+end
+% =========================================================================
+function [CS,fb] = reduceSurf(Pin,Pout,n)
+%reduceSurf. Reduction of the GIfTI surface Pin to n faces, saved as Pout
+%  (may be Pin), by CAT_SurfReduce (QEM).  CAT_SurfReduce writes no surface
+%  if the reduction would change the Euler number, then MATLAB reducepatch
+%  is used (fb = true).
+  [pp,ff] = fileparts(Pout); Ptmp = fullfile(pp,[ff '.tmpreduce.gii']);
+  if exist(Ptmp,'file'), delete(Ptmp); end
+  st = cat_system(sprintf('CAT_SurfReduce -ratio %d "%s" "%s"',n,Pin,Ptmp),0);
+  fb = st ~= 0 || ~exist(Ptmp,'file');
+  if ~fb
+    movefile(Ptmp,Pout,'f'); CS = loadSurf(Pout);
+  else
+    if exist(Ptmp,'file'), delete(Ptmp); end
+    CS = loadSurf(Pin); CS = reducepatch(struct('faces',CS.faces,'vertices',CS.vertices),n);
+    CS = struct('vertices',double(CS.vertices),'faces',double(CS.faces));
+    save(gifti(struct('vertices',single(CS.vertices),'faces',int32(CS.faces))),Pout,'GZipBase64Binary');
+  end
 end
 % =========================================================================
 function CS = loadSurf(P)

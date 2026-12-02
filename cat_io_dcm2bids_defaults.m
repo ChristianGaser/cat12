@@ -96,7 +96,7 @@ function def = cat_io_dcm2bids_defaults
                                      % of anat, DTI of dwi, rs-fMRI measures of func, see cat_io_dcm2bids_pp_anat*), 
                                      % 2 - processing with derivatives (maps), whereas the maps of 1 stay in the 
                                      % database and are used for the renderings and report (derivatives index)
-  def.opts.denoise          = 0;     % denoising (sanlm) of the DWI volumes (anat: ORNLM within the CAT-SEG-PVM segmentation, RD20261129) 
+  def.opts.denoise          = 0;     % denoising (sanlm) of the DWI volumes (anat: ORNLM within the CAT-SPM-PVM segmentation, RD20261129) 
                                      % before the tensor fit (see cat_io_dcm2bids_pp_dwi)
   def.opts.pplevel          = 4;     % preprocessing level, i.e. accuracy and time of the DTI and rs-fMRI measures 
                                      % (see levelParameters in cat_io_dcm2bids_pp_anat): 0 - high reliability (level 1

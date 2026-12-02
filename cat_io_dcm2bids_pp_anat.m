@@ -1,7 +1,8 @@
 function varargout = cat_io_dcm2bids_pp_anat(action,varargin)
 %cat_io_dcm2bids_pp_anat. Anatomical and shared processing of cat_io_dcm2bids.
 %  Anonymization by defacing (anonymize), basic preprocessing of anatomical
-%  scans by the SPM segmentation (segmentanat, with the tissue volumes of
+%  scans by the CAT-SPM-PVM segmentation (segmentanat: ORNLM denoising and
+%  cat_spm_preproc_run with the partial volume model, see CATsegment; with the tissue volumes of
 %  the brain and of the regions of the lotter2025 atlas of CAT, and the
 %  label maps of its GM regions and of the hcp1065 tracts in the WM, see
 %  regionalVolumes and atlasTable), the affine registration of
@@ -346,11 +347,15 @@ function [Pm,Pc0,Pwc1,Pseg] = segmentanat(Pin,datatype,opts)
   if ~opts.preprocessing, return; end
 
   if (strcmp( datatype, 'anat') || opts.preprocessing > 1)
-    if opts.denoise, prefn = 'sanlm_'; else, prefn = ''; end
+    % RD20261129: CAT-SPM-PVM denoises the input itself (ORNLM, see
+    % CATsegment), i.e. opts.denoise (SANLM) is only used for the DWI and the
+    % outputs have no prefix (former versions: 'sanlm_' for opts.denoise)
+    prefn = '';
+    segm  = 'CAT-SPM-PVM';   % segmentation method (older results are processed again)
 
     % label maps of former versions (l0 and wl0 of all classes, normalized
     % label map wc0, and the neuromorphometrics atlas), which are not
-    % written anymore (see SPMsegment and regionalVolumes)
+    % written anymore (see CATsegment and regionalVolumes)
     [pth,nam] = spm_fileparts(regexprep(Pin,'\.gz$',''));
     for pre = {'l0','wl0','wc0','neuromorphometrics_'}
       for p2 = unique({'',prefn})
@@ -370,15 +375,17 @@ function [Pm,Pc0,Pwc1,Pseg] = segmentanat(Pin,datatype,opts)
     Pseg = spm_file(strrep(strrep(Pin,'.nii.gz','.nii'),[filesep 'anon_'], filesep), ...
       'prefix','catDCM2BIDSsegus_','ext','json');
 
-    % (re)processing for another sampling distance of the segmentation (e.g.
-    % of older versions), that is the SPM default for all preprocessing
-    % levels, as the volumes depend on it (e.g. TIV -4% and CSF -11% for 6 mm,
+    % (re)processing of segmentations of another method (former versions:
+    % SPM segmentation, method.samp only) or another sampling distance; the
+    % sampling distance is the same for all preprocessing levels, as the
+    % volumes depend on it (e.g. TIV -4% and CSF -11% for 6 mm in SPM,
     % whereas the time is only 1.5 times lower)
-    samp = 3;
+    samp = [6 3];
     run  = ~exist(Pc0,'file') || ~exist(Pseg,'file') || opts.rerun;
     if ~run
       J   = cat_io_json(Pseg);
-      run = ~isfield(J,'method') || ~isfield(J.method,'samp') || J.method.samp ~= samp;
+      run = ~isfield(J,'method') || ~isfield(J.method,'segment') || ~strcmp(J.method.segment,segm) || ...
+            ~isfield(J.method,'samp') || ~isequal(J.method.samp(:)',samp);
       % regional volumes and atlas label maps of segmentations of older
       % versions (also of another atlas, e.g. neuromorphometrics before
       % 2026-11, or of the GM regions without the nearest region)
@@ -401,23 +408,23 @@ function [Pm,Pc0,Pwc1,Pseg] = segmentanat(Pin,datatype,opts)
     if run
       stime = tic;
 
-      % denoising
-      if opts.denoise && ~exist( spm_file(Pin,'prefix',prefn), 'file')
-        cat_vol_sanlm(struct('data', {{Pin}},'verb',0,'prefix',prefn));
+      % outputs of former versions with the SANLM prefix (opts.denoise)
+      for pre = {'','c0','c1','c2','c3','m','y_','wc1','mwc1','lotter2025_','hcp1065_'}
+        for ext = {'.nii','.nii.gz'}
+          Po = fullfile(pth,[pre{1} 'sanlm_' nam ext{1}]); if exist(Po,'file'), delete(Po); end
+        end
       end
+      Po = fullfile(pth,['sanlm_' nam '_seg8.mat']); if exist(Po,'file'), delete(Po); end
 
-
-      % run SPM segmentation
-      if opts.denoise, Pin2 = spm_file(Pin,'prefix',prefn); else, Pin2 = Pin; end
-      SPMsegment( Pin2 ,opts, samp);
+      % CAT-SPM-PVM segmentation (ORNLM denoising, cat_spm_preproc_run with PVM)
+      ornlm = CATsegment( Pin ,opts, samp);
 
 
       % CAT QC
       if opts.runqc > 1
         qcversion = 'cat_vol_qa201901x';
-        if opts.denoise, prefix = ['c0' prefn]; else, prefix = 'c0'; end
-        Pin2 = cat_io_dcm2bids_helper('prepNii',spm_file({Pin},'prefix',prefix),opts,0);
-        cat_vol_qa('p0',Pin2,Pin2,Pin2,'','',...
+        Pqc = cat_io_dcm2bids_helper('prepNii',spm_file({Pin},'prefix',['c0' prefn]),opts,0);
+        cat_vol_qa('p0',Pqc,Pqc,Pqc,'','',...
           struct('prefix',[qcversion '_'],'version',qcversion,'rerun',opts.rerun,'verb',0) );
       end
 
@@ -430,7 +437,7 @@ function [Pm,Pc0,Pwc1,Pseg] = segmentanat(Pin,datatype,opts)
       try
         evalc('V = spm_vol( Pc0r );');
       catch
-        SPMsegment( Pin2 ,opts, samp);
+        ornlm = CATsegment( Pin ,opts, samp);   % (former versions: the c0 of the QC as input)
         evalc('V = spm_vol( Pc0u );');
       end
       Y      = spm_read_vols(V);
@@ -458,6 +465,11 @@ function [Pm,Pc0,Pwc1,Pseg] = segmentanat(Pin,datatype,opts)
       spmus.qc.NCR    = min( shiftdim(seg8.vr(seg8.lkp(:)<4).^.5) ) ./ ...
                         mean( [ abs(spmus.iGM-spmus.iWM) abs(spmus.iGM-spmus.iCSF) ...
                                 abs(spmus.iWM-spmus.iCSF)] * 2 * 3);
+      % image quality measures of cat_spm_preproc_run (job.warp.iqm, linear
+      % relative to the minimum tissue contrast) and the noise of the input
+      % (NSR of the ORNLM filter)
+      if isfield(seg8,'IQM'), spmus.qc.IQM = seg8.IQM; end
+      if isstruct(ornlm) && isfield(ornlm,'noise'), spmus.qc.ornlmNSR = ornlm.noise; end
 
       % tissue volumes of the regions of the lotter2025 atlas and the label
       % maps of its GM regions and of the hcp1065 tracts in the WM (in the
@@ -465,7 +477,7 @@ function [Pm,Pc0,Pwc1,Pseg] = segmentanat(Pin,datatype,opts)
       Pyu = regexprep(Py,'\.gz$',''); if ~exist(Pyu,'file'), Pyu = Py; end
       [spmus.regional,atlas,Yl,Yt] = regionalVolumes(Y,V(1),Pyu);
       writeLabelMap(Yl,V(1),Plu,'lotter2025_aparc'); writeLabelMap(Yt,V(1),Ptu,'hcp1065'); clear Yl Yt
-      spmus.method    = struct('samp',samp,'duration',round(toc(stime)),'atlas',atlas);
+      spmus.method    = struct('segment',segm,'samp',samp,'duration',round(toc(stime)),'atlas',atlas);
       spmus.software  = cat_io_dcm2bids_helper('software');
       cat_io_json(Pseg,spmus);
 
@@ -767,81 +779,54 @@ function key = regionKey(name)
   key = matlab.lang.makeValidName([h k]);
 end
 % =========================================================================
-function matlabbatch = SPMsegment(Pfiles,opts,samp)
-%SPMsegment. Run SPM segmentation for anatomical data with the sampling
-%  distance samp (see segmentanat).
+function ornlm = CATsegment(Pfile,opts,samp)
+%CATsegment. CAT-SPM-PVM segmentation of an anatomical scan (RD20261129):
+%  ORNLM denoising (cat_vol_ornlm, temporary file ornlm_*) and the SPM
+%  unified segmentation of CAT (cat_spm_preproc_run) with the settings of
+%  the areadenoising evaluation (method CAT-SPM-PVM: ngaus [1 2 2 4 5 7],
+%  minimum Rician noise 0.03, coarse-to-fine sampling samp, original SPM
+%  estimation (refined 0), image quality measures) and the partial volume
+%  model of all classes in the write step (job.warp.pvm, noise-adaptive
+%  MRF), which also writes the label map c0 (CSF 1, GM 2, WM 3, PV
+%  fractions).  The registration keeps the parameters of the former SPM
+%  segmentation (affreg 'subj', as the scans are already in MNI space, and
+%  the lower warping regularization).  The outputs of the temporary file
+%  are renamed to the input (c0-c3, m, y_, wc1, mwc1, _seg8.mat, pvm_).
+%  ornlm .. info of the ORNLM filter (noise = NSR, Tth, h, time)
 
-  Pfiles = cellstr(cat_io_dcm2bids_helper('prepNii',Pfiles,opts,0));
+  Pfile = char(cat_io_dcm2bids_helper('prepNii',Pfile,opts,0));
+  [pth,nam,ext] = spm_fileparts(Pfile);
 
-  % TPM setting
-  if exist(fullfile(spm('dir'),'tpm','mni0R1p5_TPM7blr.nii'),'file')
-    Ptpm = fullfile(spm('dir'),'tpm','mni0R1p5_TPM7blr.nii'); ngaus = [1 1 1 2 1 1 3];
-  else
-    Ptpm = fullfile(spm('dir'),'tpm','TPM.nii'); ngaus = [1 1 2 3 4 2];
+  % ORNLM denoising of a temporary copy (the segmentation outputs get its name)
+  [Po,ornlm] = cat_vol_ornlm(Pfile,struct('prefix','ornlm_','verb',0));
+  Po = char(Po);
+
+  % segmentation (6 TPM classes: GM, WM, CSF native; GM warped (un)modulated)
+  Ptpm = fullfile(spm('dir'),'tpm','TPM.nii'); ngaus = [1 2 2 4 5 7];
+  job.channel = struct('vols',{{Po}},'biasreg',0.001,'biasfwhm',60,'write',[0 1]);
+  for ci = 1:numel(ngaus)
+    job.tissue(ci) = struct('tpm',{{sprintf('%s,%d',Ptpm,ci)}},'ngaus',ngaus(ci),'native',[ci<=3 0],'warped',[ci==1 ci==1]);
   end
-  Vtpm = spm_vol(Ptpm);
-
-  % SPM segmentation
-  mi = 1;
-  matlabbatch{mi}.spm.spatial.preproc.channel.vols     = Pfiles;
-  matlabbatch{mi}.spm.spatial.preproc.channel.biasreg  = 0.001;
-  % in general a bit more is better
-  matlabbatch{mi}.spm.spatial.preproc.channel.biasfwhm = 45;  % default = 60
-  matlabbatch{mi}.spm.spatial.preproc.channel.write    = [0 1];
-  for ci = 1:numel(Vtpm)
-    matlabbatch{mi}.spm.spatial.preproc.tissue(ci).tpm    = {sprintf('%s,%d',Ptpm,ci)};
-    matlabbatch{mi}.spm.spatial.preproc.tissue(ci).ngaus  = ngaus(ci);
-    matlabbatch{mi}.spm.spatial.preproc.tissue(ci).native = [ci<=3 0];        % GM, WM, CSF (label map c0)
-    matlabbatch{mi}.spm.spatial.preproc.tissue(ci).warped = [ci==1 ci==1];     % unmod mod (GM)
+  job.warp = struct('mrf',Inf,'cleanup',1,'reg',[0 0.0001 0.05 0.005 0.02],'affreg','subj','fwhm',0, ...
+    'samp',samp,'write',[0 1],'vox',1.5,'bb',NaN(2,3),'nproc',0,'refined',0,'denoise',0,'intnorm',0, ...
+    'noise',0.03,'noisetype','rician','iqm',1,'wpcorr',0,'pvm',struct('do',1,'c0',1));
+  try
+    cat_spm_preproc_run(job);
+  catch e
+    if exist(Po,'file'), delete(Po); end
+    rethrow(e);
   end
-  % MRF remove fine anatomical details and it is better to live with random noise/artifacts
-  matlabbatch{mi}.spm.spatial.preproc.warp.mrf     = 0.1; % default = 1
-  matlabbatch{mi}.spm.spatial.preproc.warp.cleanup = 1;
-  matlabbatch{mi}.spm.spatial.preproc.warp.reg     = [0 0.0001 0.05 0.005 0.02];
-  % we are now in MNI space and this performs better
-  matlabbatch{mi}.spm.spatial.preproc.warp.affreg  = 'subj'; % default = 'mni'
-  matlabbatch{mi}.spm.spatial.preproc.warp.fwhm    = 0;
-  matlabbatch{mi}.spm.spatial.preproc.warp.samp    = samp;   % default = 3
-  matlabbatch{mi}.spm.spatial.preproc.warp.write   = [0 1];  % backward forward
+  delete(Po);
 
-
-  % label map c0 for quick review (CSF 1, GM 2, WM 3, in the space of the
-  % scan; label maps of all classes l0/wl0 and the normalized label map wc0
-  % of former versions are not written)
-  mi = mi + 1;
-  for ci = 1:3
-    matlabbatch{mi}.spm.tools.cat.tools.mimcalc.images{ci}(1) = ...
-      cfg_dep(sprintf('Segment: c%d Images',ci), ...
-      substruct('.','val', '{}',{1}, '.','val', '{}',{1}, '.','val', '{}',{1}), ...
-      substruct('.','tiss', '()',{ci}, '.','c', '()',{':'}));
+  % outputs of the temporary file -> names of the input
+  for pre = {'c0','c1','c2','c3','m','y_','wc1','mwc1'}
+    Ps = fullfile(pth,[pre{1} 'ornlm_' nam ext]);
+    if exist(Ps,'file'), movefile(Ps,fullfile(pth,[pre{1} nam ext])); end
   end
-  matlabbatch{mi}.spm.tools.cat.tools.mimcalc.prefix          = '\f\fc0';
-  matlabbatch{mi}.spm.tools.cat.tools.mimcalc.suffix          = '';
-  matlabbatch{mi}.spm.tools.cat.tools.mimcalc.outdir          = {''};
-  matlabbatch{mi}.spm.tools.cat.tools.mimcalc.BIDSdir         = '';
-  matlabbatch{mi}.spm.tools.cat.tools.mimcalc.expression      = 'i1*2 + i2*3 + i3*1';
-  matlabbatch{mi}.spm.tools.cat.tools.mimcalc.var             = struct('name', {}, 'value', {});
-  matlabbatch{mi}.spm.tools.cat.tools.mimcalc.options.dmtx    = 0;
-  matlabbatch{mi}.spm.tools.cat.tools.mimcalc.options.mask    = 0; % masking is not working here
-  matlabbatch{mi}.spm.tools.cat.tools.mimcalc.options.interp  = 1;
-  matlabbatch{mi}.spm.tools.cat.tools.mimcalc.options.dtype   = 2; % 2
-  matlabbatch{mi}.spm.tools.cat.tools.mimcalc.options.coreg   = 0;
-
-
-  % cleanup: remove the native classes c1-c3 that were only required for
-  % the label map
-  mi = mi + 1;
-  for ci = 1:3
-    matlabbatch{mi}.cfg_basicio.file_dir.file_ops.file_move.files(ci) = ...
-      cfg_dep(sprintf('Segment: c%d Images',ci), ...
-      substruct('.','val', '{}',{1}, '.','val', '{}',{1}, '.','val', '{}',{1}), ...
-      substruct('.','tiss', '()',{ci}, '.','c', '()',{':'}));
+  for pf = {{'ornlm_',nam,'_seg8.mat'},{'pvm_ornlm_',nam,'.mat'}}
+    Ps = fullfile(pth,[pf{1}{1} pf{1}{2} pf{1}{3}]);
+    if exist(Ps,'file'), movefile(Ps,fullfile(pth,[regexprep(pf{1}{1},'ornlm_$','') pf{1}{2} pf{1}{3}])); end
   end
-  matlabbatch{mi}.cfg_basicio.file_dir.file_ops.file_move.action.delete = false;
-
-  % run batch
-  %spm_jobman('run',matlabbatch); % just for debugging
-  evalc('spm_jobman(''run'',matlabbatch);');
 end
 % =========================================================================
 function S = writeSessionAffines(Pdbdirpath,Pdbnii,datatype,suffix,BIDSpathd,sub,ses,opts,BIDSfile,Pprot,R)
@@ -858,7 +843,7 @@ function S = writeSessionAffines(Pdbdirpath,Pdbnii,datatype,suffix,BIDSpathd,sub
 %  The orientation of the session is measured by the RMSE of the translation
 %  (OTM, offset of the image origin from the MNI origin in mm) and of the
 %  rotation (ORM, in degree) of the registration with their ratings (OTR,
-%  ORR, marks 1-6 by opts.orientation) and their RMS as session orientation
+%  ORR, marks 1-6 by opts.orientation) and their power mean as session orientation
 %  rating (SOR), which are saved in this JSON (qualitymeasures/qualityrating).
 %  The RMSE fits better than the largest translation/rotation, as a
 %  rotation around one axis is registered faster than the same rotation
@@ -923,7 +908,7 @@ function S = writeSessionAffines(Pdbdirpath,Pdbnii,datatype,suffix,BIDSpathd,sub
     % orientation measures (RMSE of the translation and rotation) and ratings
     QM = struct('OTM',sqrt(mean(imat(1:3).^2)),'ORM',sqrt(mean((imat(4:6)*180/pi).^2)));
     QR = struct('OTR',mark(QM.OTM,opts.orientation.OTM),'ORR',mark(QM.ORM,opts.orientation.ORM));
-    QR.SOR = sqrt(mean([QR.OTR QR.ORR].^2));
+    QR.SOR = cat_io_dcm2bids_helper('ratingMean',[QR.OTR QR.ORR]);
     S(si).Affine = Affine; S(si).SOR = QR.SOR;
 
     % save in the derivatives session directory of each BIDS (sub)directory
@@ -968,7 +953,7 @@ function S = writeSessionAffines(Pdbdirpath,Pdbnii,datatype,suffix,BIDSpathd,sub
       scan = Pdbnii{id}(numel(udb{si})+2:end);
       key  = alignmentKey(Pdbnii{id},datatype{id},Aanat,align,Pmsk,Affine,opts,lrtest(ii));
       ci   = find(strcmp({C.scan},scan),1);
-      if ~isempty(ci) && isequaln(C(ci).key,key)
+      if ~isempty(ci) && isequaln(keyNames(C(ci).key),keyNames(key))
         Qa = C(ci).Qa; BBM(ii) = C(ci).BBM; BBR(ii) = C(ci).BBR; rep(ii) = isfield(Qa,'coreg'); LR{ii} = C(ci).LR;
       else
         ok = true;
@@ -1083,6 +1068,16 @@ function key = alignmentKey(Pnii,datatype,A,align,Pmsk,Affine,opts,lr)
   key = struct('version',1,'datatype',datatype,'align',align,'settings',a,'files',{F},'Affine',Affine, ...
     'coverage',opts.coverage);
   if lr, key.leftright = 1; end % (version of the left-right test)
+end
+% =========================================================================
+function key = keyNames(key)
+%keyNames. Key of the alignment cache (see alignmentKey) with the file names
+%  instead of the full paths, i.e. the cache stays valid if the database is
+%  moved or renamed (the files are still identified by name, date, and size).
+  if ~isstruct(key) || ~isfield(key,'files'), return; end
+  for fi = 1:numel(key.files)
+    if iscell(key.files{fi}) && ~isempty(key.files{fi}), key.files{fi}{1} = spm_file(key.files{fi}{1},'filename'); end
+  end
 end
 % =========================================================================
 function R = coregSessionAffine(Pdbnii,Pdbses,Pt1w,datatype,suffix,label,opts)
@@ -1331,11 +1326,15 @@ function i = anatScan(Pdbnii,datatype,suffix)
 %  inversion images of MP2RAGE (not ideal for the segmentation, but better
 %  than none), and of several scans of this type the scan with the best
 %  quality rating (lowest SQR of its QC, otherwise the first scan, e.g. a
-%  rescan after motion, or the second inversion of MP2RAGE). Empty without
-%  such scans.
+%  rescan after motion, or the second inversion of MP2RAGE). Only magnitude
+%  images are used, not phase, real, or imaginary images (ImageType of the
+%  sidecar), whose QC has no noise and inhomogeneity rating, i.e. a good SQR
+%  (e.g. a field-map phase image of data without protocol name). Empty
+%  without such scans.
   i = [];
   for t = {'T1w','UNIT1','T2w','FLAIR','PDw','MP2RAGE'}
     c = find(strcmp(datatype(:),'anat') & strcmpi(suffix(:),t{1}) & ~cellfun('isempty',Pdbnii(:)));
+    c = c(cellfun(@(P) isMagnitude(P),Pdbnii(c)));
     if isempty(c), continue; end
     q = inf(numel(c),1);
     for k = 1:numel(c) % QC of the (anonymized) image (see cat_io_dcm2bids_qc)
@@ -1351,6 +1350,20 @@ function i = anatScan(Pdbnii,datatype,suffix)
       end
     end
     [~,j] = min(q); i = c(j); return
+  end
+end
+% =========================================================================
+function mag = isMagnitude(Pnii)
+%isMagnitude. False for phase, real, and imaginary images (ImageType of the
+%  sidecar of the image Pnii, true without sidecar).
+  mag = true; 
+  Pjson = [regexprep(Pnii,'\.nii(\.gz)?$','') '.json']; 
+  if ~exist(Pjson,'file'), return; end
+  try %#ok<TRYNC>
+    V = cat_io_json(Pjson); 
+    if isfield(V,'ImageType')
+      mag = ~any(ismember(upper(cellstr(V.ImageType)),{'P','PHASE','REAL','IMAGINARY'})); 
+    end
   end
 end
 % =========================================================================

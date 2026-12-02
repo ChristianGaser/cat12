@@ -58,10 +58,11 @@ function varargout = cat_io_dcm2bids_pp_dwi(action,varargin)
 %  directions are not rotated by the realignment (small effect for typical
 %  motion of a few degree).
 %  Mixed DTI (opts.dtimix, see processMix): sessions with several DWI scans
-%  (e.g. the standard and the advanced protocol of the DZPG) get an 
-%  additional DTI of the b0 and DTI shell volumes of all scans in the grid
-%  of the scan with the most DTI volumes (further scans by the rigid 
-%  coregistration of their FA maps and their own distortion correction, 
+%  (e.g. the standard and the advanced protocol of the DZPG) get a DTI of
+%  the b0 and DTI shell volumes of all scans in the grid of the scan with
+%  the most DTI volumes, which is the only scan that is also processed
+%  alone (further scans by the rigid coregistration of their FA maps, see
+%  quickFA, and their own distortion correction, 
 %  gradient directions rotated by the coregistration, S0 of each scan, e.g.
 %  for different echo times), saved as catDCM2BIDSdwimix_<scan>.json and
 %  catDCM2BIDSdwimix_<map>_<scan>.nii of this scan. The mixed values depend
@@ -111,7 +112,17 @@ function processSession(Pdbnii,Vjson,datatype,suffix,BIDSpathd,BIDSfile,opts)
   % DZPG, but not a repeated scan of a protocol), others only if processed before
   key  = cellfun(@(x) mat2str(unique(500 * round(x(:)' / 500))),b(dti),'UniformOutput',false);
   [~,first] = unique(key,'stable'); comp = ~p.onescan | ismember(1:numel(dti),first);
-  for ii = 1:numel(dti)
+  % mixed DTI (opts.dtimix): only the scan with the most DTI volumes (the
+  % grid of the mixed DTI, e.g. the standard protocol of the DZPG) is
+  % processed alone, further scans (e.g. the advanced protocol) only in the
+  % mixed DTI (their single results of former runs are removed)
+  mixsc = dti(comp); alone = true(1,numel(dti));
+  if opts.dtimix && numel(mixsc) > 1
+    nd = cellfun(@(x) sum(x > 500 & x <= dtiShell(x)),b(mixsc)); [~,o] = sort(nd,'descend'); mixsc = mixsc(o);
+    alone = dti == mixsc(1);
+    for i = dti(~alone), removeSingle(Pdbnii{i}); end
+  end
+  for ii = find(alone)
     i = dti(ii);
     try
       processScan(i,Pdbnii,Vjson,b,dwi,A,BIDSpathd{i},BIDSfile{i},opts,comp(ii));
@@ -122,9 +133,9 @@ function processSession(Pdbnii,Vjson,datatype,suffix,BIDSpathd,BIDSfile,opts)
   end
   % mixed DTI of several DWI scans of the session (e.g. the standard and
   % the advanced protocol of the DZPG)
-  if opts.dtimix && numel(dti) > 1
+  if opts.dtimix && numel(mixsc) > 1
     try
-      processMix(dti,Pdbnii,Vjson,b,dwi,A,BIDSpathd,BIDSfile,opts);
+      processMix(mixsc,Pdbnii,Vjson,b,dwi,A,BIDSpathd,BIDSfile,opts);
     catch e
       cat_io_cprintf('err','%60s : mixed DTI failed: %s (%s, line %d)\n',scanName(BIDSfile{dti(1)}), ...
         e.message,e.stack(1).name,e.stack(1).line);
@@ -172,8 +183,9 @@ function processScan(i,Pdbnii,Vjson,b,dwi,A,BIDSpathd,BIDSfile,opts,compute)
 end
 % =========================================================================
 function processMix(dti,Pdbnii,Vjson,b,dwi,A,BIDSpathd,BIDSfile,opts)
-%processMix. Mixed DTI of the DWI scans dti of a session with DTI results
-%  (at least two, e.g. the standard and the advanced protocol of the DZPG):
+%processMix. Mixed DTI of the DWI scans dti of a session (at least two,
+%  e.g. the standard and the advanced protocol of the DZPG, with the DTI
+%  result of the scan with the most DTI volumes, see processSession):
 %  one tensor fit of the b0 and DTI shell volumes of all scans in the grid
 %  of the scan with the most DTI volumes (see estimateDTI), saved as
 %    catDCM2BIDSdwimix_<scan>.json and catDCM2BIDSdwimix_<map>_<scan>.nii
@@ -181,14 +193,14 @@ function processMix(dti,Pdbnii,Vjson,b,dwi,A,BIDSpathd,BIDSfile,opts)
 %  the DTI results of the scans is newer (or for a higher level or an older
 %  version, see levelUpdate in cat_io_dcm2bids_pp_anat).
   pj  = @(k) fullfile(fileparts(Pdbnii{k}),['catDCM2BIDSdwi_' spm_file(regexprep(Pdbnii{k},'\.gz$',''),'basename') '.json']);
-  dti = dti(arrayfun(@(k) exist(pj(k),'file') > 0,dti));
   if numel(dti) < 2, return; end
   nd  = cellfun(@(x) sum(x > 500 & x <= dtiShell(x)),b(dti)); [~,o] = sort(nd,'descend'); sc = dti(o);
+  if ~exist(pj(sc(1)),'file'), return; end % (DTI of the scan with the most DTI volumes failed)
   i   = sc(1); [pth,nam] = fileparts(regexprep(Pdbnii{i},'\.gz$',''));
   pre = 'catDCM2BIDSdwimix_'; Pjson = fullfile(pth,[pre nam '.json']);
   [maps,req] = mapNames(A,opts);
   fdate = @(f) subsref(dir(f),substruct('.','datenum'));
-  if ~exist(Pjson,'file') || any(arrayfun(@(k) fdate(pj(k)) > fdate(Pjson),sc)) || ...
+  if ~exist(Pjson,'file') || any(arrayfun(@(k) exist(pj(k),'file') && fdate(pj(k)) > fdate(Pjson),sc)) || ...
       ~all(cellfun(@(m) hasMap(pth,pre,m,nam),req)) || cat_io_dcm2bids_pp_anat('levelUpdate',Pjson,opts)
     stime = tic;
     J = estimateScans(sc,Pdbnii,Vjson,b,dwi,A,opts,pth,pre,nam);
@@ -328,8 +340,10 @@ function [J,Ymap] = estimateDTI(sc,P,Prp,Pdbnii,Vjson,b,dwi,A,opts)
       % world of scan k to world of the first scan: coregistration of the FA
       % maps of the DTI of the scans (position of the diffusion-weighted 
       % volumes, e.g. 0.5 mm more accurate than the b0 images in the DZPG 
-      % pilots), otherwise of the undistorted b0 images
+      % pilots; the quick FA of a scan without own DTI, see quickFA),
+      % otherwise of the undistorted b0 images
       [Ff,Vff] = faMap(Pdbnii{i},opts); [Fk,Vfk] = faMap(Pdbnii{sc(k)},opts);
+      if ~isempty(Ff) && isempty(Fk), [Fk,Vfk] = quickFA(Vk,bk,gk,selk,vdmk,Yb0k); end
       if ~isempty(Ff) && ~isempty(Fk)
         Mk = cat_io_dcm2bids_pp_anat('coregImages',Fk,Vfk,Ff,Vff); cm = 'FA maps (spm_coreg, nmi)';
       else
@@ -423,6 +437,35 @@ function [J,Ymap] = estimateDTI(sc,P,Prp,Pdbnii,Vjson,b,dwi,A,opts)
     end
     cat_io_dcm2bids_helper('prepNiigz',Py,opts);
   end
+end
+% =========================================================================
+function [F,V] = quickFA(Vk,bk,gk,selk,vdm,Yb0u)
+%quickFA. FA map of the DTI volumes selk of a DWI scan (volumes Vk,
+%  b-values bk, directions gk) in its grid, sampled at the undistorted
+%  positions (voxel displacement map vdm) in the brain of the b0 threshold
+%  of the undistorted b0 image Yb0u, without denoising and saving, e.g. for
+%  the coregistration of a further scan of the mixed DTI without own DTI
+%  (the FA does not depend on the frame of the directions).
+  dim = Vk(1).dim; V = Vk(1);
+  m   = Yb0u > 0.2 * cat_stat_prctile(Yb0u(:),99);
+  W   = cat_io_dcm2bids_pp_anat('unwarpMatrix',dim,vdm,find(m));
+  Y   = zeros(nnz(m),numel(selk),'single');
+  for si = 1:numel(selk)
+    Yv = single(cat_io_dcm2bids_helper('realignedVolume',Vk,selk(si))); Yv(~isfinite(Yv)) = 0;
+    Y(:,si) = W * double(Yv(:));
+  end
+  ok  = all(Y > 0,2); x = tensorFit(Y(ok,:),bk(selk),gk(:,selk));
+  FA  = tensorMaps(x); vm = find(m);
+  F   = zeros(dim); F(vm(ok)) = FA; F(~isfinite(F)) = 0;
+end
+% =========================================================================
+function removeSingle(P)
+%removeSingle. Removes the single DTI results of the database image P
+%  (catDCM2BIDSdwi_<scan>.json and its maps), e.g. of a further scan of the
+%  mixed DTI that is only processed in the mixed DTI (see processSession).
+  [pth,nam] = fileparts(regexprep(P,'\.gz$',''));
+  D = [dir(fullfile(pth,['catDCM2BIDSdwi_' nam '.json'])); dir(fullfile(pth,['catDCM2BIDSdwi_*_' nam '.nii*']))];
+  for di = 1:numel(D), delete(fullfile(D(di).folder,D(di).name)); end
 end
 % =========================================================================
 function [Y,V] = faMap(P,opts)
