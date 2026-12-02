@@ -30,6 +30,7 @@ else
 end
 
 if ~exist('Yclsout','var'), Yclsout=ones(1,Kb); end %% ADDED RD
+spmorig = isfield(res,'refined') && res.refined==0; % RD20261110: original SPM settings
 N   = numel(res.image);
 
 if nargin<2, tc = true(Kb,4); end % native, import, warped, warped-mod
@@ -48,6 +49,10 @@ end
 tpm = res.tpm;
 if ~isstruct(tpm) || ~isfield(tpm, 'bg1')
     tpm = spm_load_priors8(tpm);
+    if isfield(res,'tpmdeg') && res.tpmdeg && tpm.deg == 2 % RD20261201: TPM interpolation degree (cat_spm_preproc_run job.warp.tpmdeg)
+        for k = 1:numel(tpm.dat), tpm.dat{k} = spm_bsplinc(tpm.dat{k},[1 1 1 0 0 0]*res.tpmdeg); end
+        tpm.deg = res.tpmdeg;
+    end
 end
 d1        = size(tpm.dat{1});
 d1        = d1(1:3);
@@ -94,14 +99,14 @@ end
 
 
 [pth,nam] = fileparts(res.image(1).fname);
-ind  = res.image(1).n;
+%ind  = res.image(1).n; % RD20261110: tissues are 3D
 d    = res.image(1).dim(1:3);
 
 [x1,x2,o] = ndgrid(1:d(1),1:d(2),1);
 x3 = 1:d(3);
 
 
-chan(N) = struct('B1',[],'B2',[],'B3',[],'T',[],'Nc',[],'Nf',[],'ind',[]);
+chan(N) = struct('B1',[],'B2',[],'B3',[],'T',[],'Nc',[],'Nf',[],'ind',[],'indc',[],'indf',[]);
 for n=1:N
     d3         = [size(res.Tbias{n}) 1];
     chan(n).B3 = spm_dctmtx(d(3),d3(3),x3);
@@ -109,14 +114,27 @@ for n=1:N
     chan(n).B1 = spm_dctmtx(d(1),d3(1),x1(:,1));
     chan(n).T  = res.Tbias{n};
 
-    % Need to fix writing of bias fields or bias corrected images, when the data used are 4D.
+    % RD20261110: Channels of the same (4D) file are written as volumes of
+    %             one file in the order of the channels (volume k = k-th
+    %             channel of this file with this output, i.e. no empty
+    %             volumes), whereas SPM wrote a 3D file for each channel
+    %             (overwriting each other).
     [pth1,nam1] = fileparts(res.image(n).fname);
     chan(n).ind = res.image(n).n;
+    same        = find(strcmp({res.image(1:N).fname},res.image(n).fname));
+    samec       = same(bf(same,2)>0);
+    samef       = same(bf(same,1)>0);
+    chan(n).indc = find(samec==n);
+    chan(n).indf = find(samef==n);
+    firstc      = samec(1:min(1,end));
+    firstf      = samef(1:min(1,end));
 
-    if bf(n,2)
+    if bf(n,2) && n~=firstc
+        chan(n).Nc = chan(firstc).Nc;
+    elseif bf(n,2)
         chan(n).Nc      = nifti;
         chan(n).Nc.dat  = file_array(fullfile(pth1,['m', nam1, '.nii']),...
-                                     res.image(n).dim(1:3),...
+                                     [res.image(n).dim(1:3) numel(samec)*ones(1,numel(samec)>1)],...
                                      [spm_type('float32') spm_platform('bigend')],...
                                      0,1,0);
         chan(n).Nc.mat  = res.image(n).mat;
@@ -125,10 +143,12 @@ for n=1:N
         create(chan(n).Nc);
     end
 
-    if bf(n,1)
+    if bf(n,1) && n~=firstf
+        chan(n).Nf = chan(firstf).Nf;
+    elseif bf(n,1)
         chan(n).Nf      = nifti;
         chan(n).Nf.dat  = file_array(fullfile(pth1,['BiasField_', nam1, '.nii']),...
-                                     res.image(n).dim(1:3),...
+                                     [res.image(n).dim(1:3) numel(samef)*ones(1,numel(samef)>1)],...
                                      [spm_type('float32') spm_platform('bigend')],...
                                      0,1,0);
         chan(n).Nf.mat  = res.image(n).mat;
@@ -190,6 +210,13 @@ M = M1\res.Affine*res.image(1).mat;
 if do_cls
     Q = zeros([d(1:3),Kb],'single');
 end
+% RD20261127: partial volume model of all classes (res.pvm = job.warp.pvm,
+% see subfunction pvm), needs the priors of the write step
+dopvm = do_cls && isfield(res,'pvm') && isstruct(res.pvm) && (~isfield(res.pvm,'do') || res.pvm.do) && isfield(res,'mg') && N==1;
+if dopvm
+    Bp = zeros([d(1:3),Kb],'single');
+    Mk = false(d(1:3));
+end
 
 Ym   = zeros([d(1:3) N],'single');
 for z=1:length(x3)
@@ -198,16 +225,18 @@ for z=1:length(x3)
     cr = cell(1,N);
     for n=1:N
         f          = spm_sample_vol(res.image(n),x1,x2,o*x3(z),0);
+        if n==1, msk = false(size(f)); end
+        msk        = msk | (f==0) | ~isfinite(f); % RD20261110: all channels (as SPM, was the last channel)
         bf         = exp(transf(chan(n).B1,chan(n).B2,chan(n).B3(z,:),chan(n).T));
         cr{n}      = bf.*f;
         Ym(:,:,z,n)  = cr{n};
         if ~isempty(chan(n).Nc)
             % Write a plane of bias corrected data
-            chan(n).Nc.dat(:,:,z,chan(n).ind(1),chan(n).ind(2)) = cr{n};
+            chan(n).Nc.dat(:,:,z,chan(n).indc) = cr{n};
         end
         if ~isempty(chan(n).Nf)
             % Write a plane of bias field
-            chan(n).Nf.dat(:,:,z,chan(n).ind(1),chan(n).ind(2)) = bf;
+            chan(n).Nf.dat(:,:,z,chan(n).indf) = bf;
         end
     end
 
@@ -236,7 +265,6 @@ for z=1:length(x3)
 
         if do_cls
             % Generate variable Q if tissue classes are needed
-            msk = any((f==0) | ~isfinite(f),3);
 
             if isfield(res,'mg')
                 % Parametric representation of intensity distributions
@@ -246,15 +274,47 @@ for z=1:length(x3)
                 b   = spm_sample_priors8(tpm,t1,t2,t3);
                 wp  = res.wp;
                 s   = zeros(size(b{1}));
+                s0  = zeros(size(b{1}));
+                b0  = b;
                 for k1 = 1:Kb
+                    s0    = s0 + b{k1};
                     b{k1} = wp(k1)*b{k1};
                     s     = s + b{k1};
                 end
+                % RD20261107: Masked voxels (zeros, NaN) were not used in the
+                % fit and are labelled by the TPM without the weights wp
+                % (refined processing, res.refined==2), as a low wp of the
+                % background (e.g. 0.005 in IXI with mni0R1p5_TPM6) otherwise
+                % labels the zero background as tissue.
+                % RD20261108: The same for the voxels outside the TPM (with
+                % their likelihood, res.bgprior), e.g. the neck below the TPM.
+                if isfield(res,'bgprior') && res.bgprior
+                    dt  = size(tpm.dat{1});
+                    out = t1<1 | t1>dt(1) | t2<1 | t2>dt(2) | t3<1 | t3>dt(3);
+                else
+                    out = false(size(msk));
+                end
+                refined = isfield(res,'refined') && res.refined==2;
                 for k1=1:Kb
                     tmp       = sum(q1(:,:,lkp==k1),3);
-                    tmp(msk)  = 1e-3;
-                    q(:,:,k1) = tmp.*(b{k1}./s);
+                    if refined
+                        tmp(~out) = tmp(~out) .* (b{k1}(~out)./s(~out));
+                        tmp(out)  = tmp(out)  .* b0{k1}(out) ./ (s0(out) + eps);
+                        tmp(msk)  = 1e-3 * b0{k1}(msk) ./ (s0(msk) + eps);
+                    else
+                        tmp(msk)  = 1e-3;
+                        tmp(~out) = tmp(~out) .* (b{k1}(~out)./s(~out));
+                        tmp(out)  = tmp(out)  .* b0{k1}(out) ./ (s0(out) + eps);
+                    end
+                    q(:,:,k1) = tmp;
+                    if dopvm
+                        bb = b{k1}./s;
+                        bb(out) = b0{k1}(out) ./ (s0(out) + eps);
+                        if refined, bb(msk) = b0{k1}(msk) ./ (s0(msk) + eps); end
+                        Bp(:,:,z,k1) = bb;
+                    end
                 end
+                if dopvm, Mk(:,:,z) = msk; end
             else
                 % Nonparametric representation of intensity distributions
                 q   = spm_sample_priors8(tpm,t1,t2,t3);
@@ -289,7 +349,35 @@ spm_progress_bar('clear');
 cls   = cell(1,Kb);
 if do_cls
     P = zeros([d(1:3),Kb],'uint8');
-    if mrf==0
+    % RD20261127: auto MRF (Inf or <0): noise adaptive weight (mrfauto),
+    % in the PVM by its own pure labels, otherwise by the pure voxels of the
+    % seg8 posterior (maximum > .9); ramp [nsr0 nsr1 weight1] of the SPM MRF
+    % calibrated on BWP T1 pn1/5/9 and HR075, original and ORNLM filtered
+    % (results/spmmrf 2026-11-27): best weight 0 at nsr <= .11 (HR075, BWP
+    % pn1; MRF 1 loses cerebellar WM), flat at .14, >= .5 at .19, maximum at
+    % nsr >= .3; weight 2 (instead of the SPM maximum 1) at nsr >= .3 would
+    % give +.006/.012 Dice in the unfiltered BWP pn5/9 (alternative to test)
+    if ~dopvm && (~isfinite(mrf) || mrf<0)
+        if N==1 && isfield(res,'mg')
+            mrframp  = [0.12 0.25 1];
+            [mx,Lp]  = max(Q,[],4); Lp = uint8(Lp) .* uint8(mx ./ (sum(Q,4) + eps) > 0.9); clear mx
+            cm = zeros(1,Kb);
+            mgv = double(res.mg(:)); mnv = double(res.mn(1,:)');
+            for k1 = 1:Kb, j = res.lkp(:)==k1; cm(k1) = sum(mgv(j).*mnv(j))/sum(mgv(j)); end
+            [mrf,nsr,sig] = mrfauto(Ym(:,:,:,1),Lp,cm,mrframp); clear Lp
+            pinfo = struct('noise',sig,'nsr',nsr,'mrfw',mrf,'mrframp',mrframp); % saved with c0
+        else
+            mrf = 1;
+        end
+    end
+    if dopvm
+        % RD20261127: PVM with its own MRF (weight mrf, Inf = auto) instead of spm_mrf
+        popt     = rmfield(res.pvm,intersect(fieldnames(res.pvm),{'do','c0'}));
+        popt.mrf = mrf;
+        popt.vx  = sqrt(sum(res.image(1).mat(1:3,1:3).^2));
+        [P,pinfo] = pvm(Ym(:,:,:,1),Bp,Mk,res,popt);
+        clear Bp Mk
+    elseif mrf==0
         % Normalise to sum to 1
         sQ = (sum(Q,4)+eps)/255;
         for k1=1:size(Q,4)
@@ -312,11 +400,23 @@ if do_cls
 
     if cleanup
         % Use an ad hoc brain cleanup procedure
-        if size(P,4)>5
+        if size(P,4) > 3 + 2*~spmorig % RD20261110: SPM >3, CAT >5
             P = clean_gwc(P,cleanup);
         else
             warning('Cleanup not done.');
         end
+    end
+
+    % RD20261127: brain label map c0 (CSF=1, GM=2, WM=3; SPM class order GM, WM, CSF)
+    if isfield(res,'pvm') && isstruct(res.pvm) && isfield(res.pvm,'c0') && res.pvm.c0 && Kb>=3
+        Nc0      = nifti;
+        Nc0.dat  = file_array(fullfile(pth,['c0', nam, '.nii']),res.image(1).dim(1:3),[spm_type('float32') spm_platform('bigend')],0,1,0);
+        Nc0.mat  = res.image(1).mat;
+        Nc0.mat0 = res.image(1).mat;
+        Nc0.descrip = 'Brain label map CSF=1, GM=2, WM=3';
+        create(Nc0);
+        Nc0.dat(:,:,:) = (single(P(:,:,:,3)) + 2*single(P(:,:,:,1)) + 3*single(P(:,:,:,2)))/255;
+        if exist('pinfo','var'), save(fullfile(pth,['pvm_', nam, '.mat']),'pinfo'); end
     end
 
     % Write tissues if necessary
@@ -327,7 +427,7 @@ if do_cls
            if tc(k1,1)
                for z=1:length(x3)
                     tmp = double(P(:,:,z,k1))/255;
-                    tiss(k1).Nt.dat(:,:,z,ind(1),ind(2)) = tmp;
+                    tiss(k1).Nt.dat(:,:,z) = tmp; % RD20261110: 3D (ind of a 4D input failed)
                end
             end
         end
@@ -424,7 +524,7 @@ if any(tc(:,3)) || any(tc(:,4))
                 [c,w]       = spm_diffeo('push',c,y,d1(1:3));
                 vx          = sqrt(sum(M1(1:3,1:3).^2));
                 spm_field('boundary',1);
-                C(:,:,:,k1) = spm_field(w,c,[vx  1e-6 1e-4 0  3 2]);
+                C(:,:,:,k1) = spm_field(w,c,[vx  1e-6 1e-4 0  3-spmorig 2]); % RD20261110: SPM 2 2
                 clear w
             else
                 c      = spm_diffeo('push',c,y,d1(1:3));
@@ -484,6 +584,191 @@ if df(2)
     N.dat(:,:,:,:,:) = reshape(y,[d1,1,3]);
 end
 
+return;
+
+
+%==========================================================================
+% function [P,info] = pvm(Y,B,msk,res,opt)
+%==========================================================================
+function [P,info] = pvm(Y,B,msk,res,opt)
+% Partial volume model (PVM) of all tissue classes (res.pvm = job.warp.pvm,
+% RD/Claude 2026-11-27/29; C core cat_pvm).
+%
+%  Y    .. bias corrected image (single channel)
+%  B    .. tissue priors of the write step (warped TPM x wp, sum 1; 4D)
+%  msk  .. voxels without data (labelled by the priors only)
+%  res  .. seg8 structure (mg, mn, vr, lkp)
+%  opt  .. options (defaults in brackets)
+%   .est      .. EM iterations of the pure Gaussians (only pure labels) [3]
+%   .pureg    .. classes whose seg8 Gaussian furthest from GM (pure CSF
+%                in T1w/T2w, WM peak without WMH/PVS) is the end point of
+%                the mixed classes; [] - moment-matched class Gaussian []
+%   .single   .. classes with one moment-matched Gaussian; [] - keep the
+%                seg8 Gaussians, e.g. meninges (CSF) and WMH/PVS (WM) []
+%   .pairthr  .. TPM overlap threshold of a mixed class [0.1]
+%   .mincon   .. minimum contrast of a mixed class (pooled class SD) [1]
+%   .mrf      .. MRF weight; Inf or <0 - auto (mrfauto) [Inf]
+%   .mrfadapt .. nsr ramp [n0 n1] of the auto MRF (BWP T1, HR075) [.06 .15]
+%   .nit      .. MRF iterations (red-black) [10]
+%   .nint     .. integration steps of the mixing fraction [7]
+%   .vx       .. voxel size [1 1 1]
+%  P    .. uint8 tissue fractions (4D, sum 255)
+%  info .. pairs, labels, class moments, label counts, noise, MRF weight
+%
+%  Model: one pure label per class (seg8 Gaussians, prior B_k) and one
+%  mixed label per pair of neighbouring classes (fraction d of b uniform
+%  in [1/4 3/4], moment-matched class Gaussians, prior sqrt(B_a B_b)).
+%  Pairs: TPM overlap (Bhattacharyya O > .pairthr), neighbours in the
+%  relative neighbourhood graph of O (e.g. GM/bone is explained by CSF
+%  between them), and contrast > .mincon * pooled SD.  Soft fractions after
+%  a mean-field MRF (red-black as spm_mrf).
+%
+%  Evaluation (MRData2 quick test 2026-11-27, ngaus [1 2 2 4 5 7], ORNLM;
+%  PVM vs. no PVM): mean Dice BWP .883 vs .862 (CAT .876), SliceArt .861
+%  vs .843, Rusak .909 vs .898, rescan CV GM 1.93 vs 2.34 %, IXI WM/TIV R2
+%  .43 vs .19.  Known weakness: Rusak GM +7.9 % (CAT-SPM +2.2 %; CSF -> GM
+%  shift at the GM/CSF boundary, same atrophy difference); BWP T1 GM
+%  -1.4..-4.2 %.
+%  Alternatives (not better on average): .single 1:3, fixed MRF, .est 0,
+%  .pureg [2 3] (BWP Dice +.002, GM -3.8 vs -5.3 %; Rusak Dice -.004, GM
+%  +7.3 vs +5.7 %; WM part untested on WMH data).
+%  Tested and removed: hard labels, fixed pairs, 2 subclasses per pair
+%  (also cat_amap2), no spatial prior, noise floor, background only outside
+%  the head, tempered TPM, edge-preserving MRF, EM weights of the mixed classes,
+%  mixing range [.1 .9]/[0 1] (CSF Dice and PV RMSE worse), variance floor
+%  1 and fixed CSF Gaussians (Rusak and BWP in opposite directions),
+%  re-estimation only from eroded pure regions (CSF darker, GM +13 % on
+%  Rusak, Dice worse on both) (2026-11-29, results2/quick/pvm_rusak|pvm_bwp).
+
+  t0  = clock; %#ok<CLOCK>
+  def = struct('est',3,'pureg',[],'single',[],'pairthr',0.1,'mincon',1, ...
+    'mrf',Inf,'mrfadapt',[0.06 0.15],'nit',10,'nint',7,'vx',[1 1 1]);
+  if nargin<5 || isempty(opt), opt = struct(); end
+  for fn = fieldnames(def)', if ~isfield(opt,fn{1}), opt.(fn{1}) = def.(fn{1}); end, end
+
+  Y   = single(Y); B = single(B); Kb = size(B,4);
+  msk = msk | ~isfinite(Y);
+  opt.single = opt.single(opt.single<=Kb);
+
+  %% Gaussians G = [class weight mean variance floor]; classes with one Gaussian (moment matched)
+  lkp = res.lkp(:); mg = double(res.mg(:)); mn = double(res.mn(1,:))'; vr = double(squeeze(res.vr(1,1,:)));
+  G   = [lkp mg mn vr 0.25*ones(size(mg))];
+  for k = opt.single(:)'
+    j = G(:,1)==k; w = G(j,2)/sum(G(j,2)); m1 = sum(w.*G(j,3)); v1 = sum(w.*(G(j,4)+G(j,3).^2)) - m1^2;
+    G = [G(~j,:); k 1 m1 v1 0.01];
+  end
+  G = sortrows(G,1);   % stable: Gaussians of a class keep their order
+  % pure Gaussian (furthest from GM) as end point of the mixed classes
+  G(:,6) = 0; [cm,cs] = pvm_moments(G,Kb);
+  for k = opt.pureg(:)'
+    j = find(G(:,1)==k); if numel(j)<2 || k>Kb, continue; end
+    [~,jj] = max(abs(G(j,3) - cm(1))); G(j(jj),6) = 1;
+  end
+
+  %% mixed class pairs (relative neighbourhood graph of the TPM overlaps)
+  in = find(~msk);
+  Bi = zeros(numel(in),Kb,'single'); for k = 1:Kb, Bk = B(:,:,:,k); Bi(:,k) = Bk(in); end; clear Bk
+  O  = zeros(Kb); sB = sum(double(Bi),1);
+  for a = 1:Kb, for b = a+1:Kb, O(a,b) = sum(sqrt(double(Bi(:,a)).*double(Bi(:,b)))) / sqrt(sB(a)*sB(b) + eps); O(b,a) = O(a,b); end, end
+  clear Bi
+  pairs = zeros(0,2);
+  for a = 1:Kb, for b = a+1:Kb
+    c   = setdiff(1:Kb,[a b]);
+    rng = isempty(c) || O(a,b) >= max(min(O(a,c),O(b,c)));
+    if rng && O(a,b) > opt.pairthr && abs(cm(a)-cm(b)) > opt.mincon * sqrt((cs(a)^2+cs(b)^2)/2), pairs(end+1,:) = [a b]; end %#ok<AGROW>
+  end, end
+
+  %% labels [class a, class b (0 = pure), fraction range of b, prior weight]
+  lab = [(1:Kb)' zeros(Kb,3) ones(Kb,1)];
+  lab = [lab; pairs repmat([1/4 3/4],size(pairs,1),1) ones(size(pairs,1),1)];
+
+  %% re-estimation of the pure Gaussians and MAP labels without MRF (MEX)
+  [G,lab,map] = cat_pvm('est',Y,B,msk,G,lab,struct('est',opt.est,'nint',opt.nint));
+  [cm,cs] = pvm_moments(G,Kb);
+
+  %% MRF weight: noise of pure brain voxels and noise-to-contrast ratio
+  kb  = 1:min(3,Kb);
+  Lf  = zeros(size(map),'uint8'); pl = map>0; pl(pl) = lab(map(pl),2)==0 & ismember(lab(map(pl),1),kb);
+  Lf(pl) = lab(map(pl),1); clear map pl
+  bp  = pairs(all(ismember(pairs,kb),2),:); if isempty(bp), bp = nchoosek(kb,2); end
+  [mrfa,nsr,sig] = mrfauto(Y,Lf,cm,opt.mrfadapt,bp); clear Lf
+  if ~isfinite(opt.mrf) || opt.mrf < 0
+    mrfw = mrfa;
+  else
+    mrfw = opt.mrf;
+  end
+
+  %% posterior with MRF and tissue fractions (MEX)
+  [P,count] = cat_pvm('seg',Y,B,msk,G,lab,struct('mrf',mrfw,'nit',opt.nit,'nint',opt.nint,'vx',opt.vx));
+
+  info = struct('pairs',pairs,'overlap',O,'lab',lab,'count',count, ...
+    'cmean',cm,'csd',cs,'mn',G(:,3)','vr',G(:,4)','mg',G(:,2)','lkp',G(:,1)','pure',G(:,6)','noise',sig,'nsr',nsr,'mrfw',mrfw, ...
+    'opt',opt,'time',etime(clock,t0)); %#ok<CLOCK>
+return;
+
+%==========================================================================
+% function [cm,cs] = pvm_moments(G,Kb)
+%==========================================================================
+function [cm,cs] = pvm_moments(G,Kb)
+% moment-matched Gaussian of each class
+  cm = zeros(1,Kb); cs = zeros(1,Kb);
+  for k = 1:Kb
+    j = G(:,1)==k; w = G(j,2)/sum(G(j,2));
+    cm(k) = sum(w.*G(j,3));
+    cs(k) = sqrt(max(eps, sum(w.*(G(j,4) + G(j,3).^2)) - cm(k)^2));
+  end
+return;
+
+
+%==========================================================================
+% function [mrfw,nsr,sig,con] = mrfauto(Y,L,cm,ramp,bp)
+%==========================================================================
+function [mrfw,nsr,sig,con] = mrfauto(Y,L,cm,ramp,bp)
+% Noise adaptive MRF weight (auto MRF, RD/Claude 2026-11-27).
+%
+%  Y    .. bias corrected image
+%  L    .. label map of pure tissue voxels (class, 0 - no pure voxel)
+%  cm   .. mean intensity of each class
+%  ramp .. [n0 n1 w1]: weight 0 below nsr n0, linear to w1 (1) at n1
+%  bp   .. brain class pairs for the contrast [all pairs of 1:3]
+%  mrfw .. MRF weight; nsr .. noise-to-contrast ratio (MAD of the residual
+%          to the 6-neighbour mean of pure GM/WM/CSF voxels / smallest
+%          brain class contrast); sig .. noise SD; con .. contrast
+%
+%  The MRF removes fine structures (cerebellar folia, insula) in clean or
+%  denoised data but is required in noisy data.  PVM: pure PVM labels, ramp
+%  [.06 .15]; SPM MRF: seg8 posterior > .9, ramp [.12 .25 1] (the seg8 nsr
+%  is ~15 % higher and the SPM MRF removes less detail).
+
+  kb = 1:min(3,numel(cm));
+  if nargin<5 || isempty(bp), bp = nchoosek(kb,2); end
+  if numel(ramp)<3, ramp(3) = 1; end
+  d   = size(Y); Y(~isfinite(Y)) = 0;
+  [Ys,Ns] = deal(zeros(d,'single'));
+  for k = kb
+    Mk = single(L==k); sy = mrf_neighbours(Y.*Mk); sn = mrf_neighbours(Mk);
+    Ys(L==k) = sy(L==k); Ns(L==k) = sn(L==k);
+  end
+  sel = Ns==6; r = double(Y(sel) - Ys(sel)/6);
+  sig = 1.4826 * median(abs(r - median(r))) / sqrt(1 + 1/6);
+  con = min(abs(cm(bp(:,1)) - cm(bp(:,2))));
+  nsr  = sig / max(eps,con);
+  if ~isfinite(nsr), nsr = 0; end
+  mrfw = min(ramp(3), max(0, ramp(3) * (nsr - ramp(1)) / max(eps,ramp(2)-ramp(1))));
+return;
+
+%==========================================================================
+% function S = mrf_neighbours(F)
+%==========================================================================
+function S = mrf_neighbours(F)
+% sum of the 6 neighbours (zero outside)
+  S = zeros(size(F),'single');
+  S(2:end,:,:)   = S(2:end,:,:)   + F(1:end-1,:,:);
+  S(1:end-1,:,:) = S(1:end-1,:,:) + F(2:end,:,:);
+  S(:,2:end,:)   = S(:,2:end,:)   + F(:,1:end-1,:);
+  S(:,1:end-1,:) = S(:,1:end-1,:) + F(:,2:end,:);
+  S(:,:,2:end)   = S(:,:,2:end)   + F(:,:,1:end-1);
+  S(:,:,1:end-1) = S(:,:,1:end-1) + F(:,:,2:end);
 return;
 
 
@@ -577,6 +862,7 @@ return;
 
 %==========================================================================
 % function x = rgrid(d)
+%==========================================================================
 %==========================================================================
 function x = rgrid(d)
 x = zeros([d(1:3) 3],'single');

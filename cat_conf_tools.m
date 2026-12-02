@@ -194,7 +194,8 @@ function tools = cat_conf_tools(expert)
   qa                          = conf_vol_qa(expert,outdir);
   catreport                   = conf_main_report(data_xml,outdir,expert);
   multi_subject_imcalc        = conf_vol_imcalc(prefix);
-  
+  spm_segment2                = cat_spm_segment(expert);
+
 % create main batch 
 % -------------------------------------------------------------------------
   tools = cfg_choice;
@@ -225,6 +226,7 @@ function tools = cat_conf_tools(expert)
     resize, ...                           cat.pre.vtools. 
     multi_subject_imcalc, ...             cat.pre.vtools. 
     mp2rage, ...
+    spm_segment2, ...
     ...
     realign, ...                          cat.pre.long.?          % hidden
     shootlong,...                         cat.pre.long.?          % hidden
@@ -831,6 +833,166 @@ function imcalc = conf_vol_imcalc(prefix)
   imcalc.vout       = @vout_mimcalc;
   imcalc.prog       = @cat_vol_mimcalc;
   imcalc.name       = 'Multi-subject Image Calculator';
+return
+%_______________________________________________________________________
+function segment = cat_spm_segment(expert)
+  if ~exist('expert','var'), expert = 1; end
+%% get original SPM imcalc function 
+  %if exist('spm_cfg_preproc8','file')
+    segment          = spm_cfg_preproc8; % was not found in Github test script
+  %else
+  %  imcalc          = spm_cfg_preproc8;
+  %end
+
+  % parallel processes (as nproc of the CAT segmentation, but at most 4, 
+  % as the DTI and rs-fMRI preprocessing need more memory)
+  try
+    numcores = min(4,max(cat_get_defaults('extopts.nproc'),1)); 
+    if ispc, numcores = max(1,round(numcores/2)); end
+  catch
+    numcores = 0; 
+  end
+  if numcores == 1 || isdeployed, numcores = 0; end
+  nproc            = cfg_entry;
+  nproc.tag        = 'nproc';
+  nproc.name       = 'Split job into separate processes';
+  nproc.strtype    = 'w';
+  nproc.num        = [1 1];
+  nproc.val        = {numcores};
+  nproc.hidden     = numcores <= 1 || isdeployed;
+  nproc.help       = {
+   ['The scans are processed in subject packages (all scans of a subject), which can be processed by ' ...
+    'separate MATLAB processes in the background (0 - this process). Each process takes the next package ' ...
+    'until all packages are processed, whereas this process shows the output of each finished package and ' ...
+    'writes the outputs of all subjects (tables, report, rendering) at the end. ']
+    ''
+   ['Keep in mind that each process needs about 4 GB RAM (segmentation, DTI, and rs-fMRI), which should ' ...
+    'be considered to choose the appropriate number of processes. The Parallel Computing Toolbox is not ' ...
+    'required. ']
+    };
+
+  pmethod             = cfg_menu;
+  pmethod.tag         = 'pmethod';
+  pmethod.name        = 'Parallelization approach';
+  pmethod.labels      = {'Simple split'; 'Jobman'};
+  pmethod.values      = {1 2};
+  pmethod.val         = {2};
+  pmethod.hidden      = nproc.hidden;
+  pmethod.help        = {
+   ['Simple split divides the scans into one fixed package per process (cat_parallelize), whereas Jobman ' ...
+    'processes small packages from a queue until all scans are processed (cat_parallelize2). ']
+    };
+
+  refined             = cfg_menu;
+  refined.tag         = 'refined';
+  refined.name        = 'Refined preprocessing';
+  refined.labels      = {'Original SPM'; 'CAT'; 'Refined CAT'};
+  refined.values      = {0 1 2};
+  refined.val         = {2};
+  refined.help        = {
+   ['Original SPM uses the SPM parameters, CAT the adapted parameters of the CAT preprocessing (e.g. more ' ...
+    'iterations and a more robust affine registration), and Refined CAT further limits the variance of ' ...
+    'the Gaussians and models the background outside the TPM. ']
+    };
+
+  denoise             = cfg_menu;
+  denoise.tag         = 'denoise';
+  denoise.name        = 'Denoising';
+  denoise.labels      = {'No'; 'Yes'};
+  denoise.values      = {0 1};
+  denoise.val         = {0};
+  denoise.help        = {
+   ['SANLM denoising of the input images before the segmentation. The denoised image is stored temporarily ' ...
+    'as m*.nii and replaced by the bias corrected image (or deleted). ']
+    };
+
+  noise               = cfg_entry;
+  noise.tag           = 'noise';
+  noise.name          = 'Minimum noise';
+  noise.strtype       = 'r';
+  noise.num           = [1 1];
+  noise.val           = {0};
+  noise.help          = {
+   ['Gaussian noise added to the data of the estimation (relative to the WM intensity, e.g. 0.01 = 1%) to ' ...
+    'avoid too narrow Gaussians in images with low noise (e.g. after denoising). The output is based on ' ...
+    'the original image. ']
+    };
+
+  wpcorr              = cfg_entry;
+  wpcorr.tag          = 'wpcorr';
+  wpcorr.name         = 'GM weight correction';
+  wpcorr.strtype      = 'r';
+  wpcorr.num          = [1 1];
+  wpcorr.val          = {0};
+  wpcorr.help         = {
+   ['Correction of the GM class weight in disturbed images (motion, noise), where SPM shifts GM to the ' ...
+    'neighbouring classes and underestimates GM. The correction depends on the spread of the WM class of the ' ...
+    'image (rule from MR-ART). 0 = off, 1 = rule strength. ']
+    };
+
+  % RD20261127: partial volume model of all classes in the write step (cat_spm_preproc_write8)
+  pvmdo               = cfg_menu;
+  pvmdo.tag           = 'do';
+  pvmdo.name          = 'Use PVM';
+  pvmdo.labels        = {'No'; 'Yes'};
+  pvmdo.values        = {0 1};
+  pvmdo.val           = {0};
+  pvmdo.help          = {
+   ['Partial volume model (PVM) of all tissue classes with one mixed class between neighbouring ' ...
+    'classes, instead of the SPM MRF. The MRF strength is given by the MRF parameter. ']
+    };
+
+  pvmc0               = cfg_menu;
+  pvmc0.tag           = 'c0';
+  pvmc0.name          = 'Brain label map';
+  pvmc0.labels        = {'No'; 'Yes'};
+  pvmc0.values        = {0 1};
+  pvmc0.val           = {0};
+  pvmc0.help          = {
+   'Write the brain label map c0*.nii with CSF = 1, GM = 2, and WM = 3 (also without PVM). '
+    };
+
+  pvm                 = cfg_branch;
+  pvm.tag             = 'pvm';
+  pvm.name            = 'Partial volume model';
+  pvm.val             = {pvmdo pvmc0};
+  pvm.help            = {
+   'Partial volume model of the SPM tissue classes in the write step. '
+    };
+
+  intnorm             = cfg_menu;
+  intnorm.tag         = 'intnorm';
+  intnorm.name        = 'Intensity normalization';
+  intnorm.labels      = {'No'; 'Yes'};
+  intnorm.values      = {0 1};
+  intnorm.val         = {0};
+  intnorm.help        = {
+   ['Write an intensity normalized version of the bias corrected image (nm*.nii), with the background at 0 ' ...
+    'and the brain tissues at 1/3, 2/3, and 1 (e.g. CSF, GM, and WM in T1w). ']
+    };
+
+  segment.val         = segment.val();
+  segment.prog        = @cat_spm_preproc_run;
+  segment.val{3}.val{end+1} = pmethod;
+  segment.val{3}.val{end+1} = nproc;
+  segment.val{3}.val{end+1} = refined;
+  segment.val{3}.val{end+1} = denoise;
+  segment.val{3}.val{end+1} = noise;
+  segment.val{3}.val{end+1} = wpcorr;
+  segment.val{3}.val{end+1} = intnorm;
+  segment.val{3}.val{end+1} = pvm;
+  % RD20261127: MRF strength as expert option, default auto (Inf): noise
+  % adaptive weight (cat_spm_preproc_write8) with and without PVM (no MRF in
+  % clean/denoised data, which removes fine structures)
+  for vi = 1:numel(segment.val{3}.val)
+    if strcmp(segment.val{3}.val{vi}.tag,'mrf')
+      segment.val{3}.val{vi}.val    = {Inf};
+      segment.val{3}.val{vi}.hidden = expert<1;
+      segment.val{3}.val{vi}.help   = [segment.val{3}.val{vi}.help(:)', {''}, ...
+        {'CAT: Inf (default) = auto, i.e. a noise adaptive MRF strength between 0 (clean or denoised data, where the MRF removes fine structures) and 1 (noisy data). '}];
+    end
+  end
+  segment.name = 'SPM Segment2';
 return
 %_______________________________________________________________________
 function file_move = conf_io_file_move

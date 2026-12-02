@@ -29,6 +29,7 @@
 % Core functions
 %   cat12.m
 %   cat_amap.m                       - compilation wrapper for cat_amap.c
+%   cat_pvm.m                        - compilation wrapper for cat_pvm.c (partial volume model)
 %   cat_main.m
 %   cat_run.m                        - runtime funtion for CAT
 %   cat_run_job.m

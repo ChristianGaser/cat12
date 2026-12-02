@@ -92,6 +92,7 @@ function varargout = compile(comp,test,verb)
     % main c-functions
     nc{1} = {
       'cat_amap.c Kmeans.c Amap.c MrfPrior.c Pve.c vollib.c'
+      'cat_pvm.c'
       'cat_vol_median3.c'
       'cat_vol_median3c.c'
       'cat_vol_laplace3.c'
@@ -349,6 +350,18 @@ function varargout = compile(comp,test,verb)
     r(ni) = rms(seg - d{ni}); 
     s(ni) = r(ni)<0.05;
     
+    %% PVM (partial volume model of the CAT-SPM write step) 
+    %  same phantom as AMAP, uniform priors, mixed classes CSF/GM and GM/WM
+    ni    = ni + 1;
+    n{ni} = 'cat_pvm';
+    Yp    = single(t1); Bp = ones([size(Yp) 3],'single')/3; 
+    Gp    = [1 1 1/3 0.01 0.25; 2 1 2/3 0.01 0.25; 3 1 1 0.01 0.25]; 
+    Lp    = [1 0 0 0; 2 0 0 0; 3 0 0 0; 1 2 1/4 3/4; 2 3 1/4 3/4];
+    [Gp,Lp] = cat_pvm('est',Yp,Bp,Yp==0,Gp,Lp,struct('est',3));
+    prob  = cat_pvm('seg',Yp,Bp,Yp==0,Gp,Lp,struct('mrf',0.1,'vx',vx_vol));
+    d{ni} = (single(prob(:,:,:,1)) + single(prob(:,:,:,2))*2 + single(prob(:,:,:,3))*3)/255 .* (Yp>0); 
+    r(ni) = rms(seg - d{ni}); 
+    s(ni) = r(ni)<0.05;
     
 
     %% Laplace

@@ -8,6 +8,12 @@ function [Ym,Ycls,Yy] = cat_spm_preproc_write(p,opts)
 %        GM      - flags for which images should be written
 %        WM      - similar to GM
 %        CSF     - similar to GM
+%
+% Write step of the old SPM segmentation (SPM5 "old segment", seg_sn.mat).
+% Only used by cat_main if CAT is started on an existing old-segment result
+% (c1*/c2*/c3* + *_seg_sn.mat, see cat_run_job, res.segsn), e.g. as
+% alternative for animal data.  The default write step of the unified
+% segmentation (seg8) is cat_spm_preproc_write8.
 %__________________________________________________________________________
 % Copyright (C) 2005-2016 Wellcome Trust Centre for Neuroimaging
 
