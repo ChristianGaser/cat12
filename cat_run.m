@@ -261,14 +261,14 @@ if isfield(job,'nproc') && job.nproc>0 && (~isfield(job,'process_index'))
         
         % open file in editor if GUI is available
         test = inf; 
-        if ~strcmpi(spm_check_version,'octave') && usejava('jvm') && feature('ShowFigureWindows') && usejava('awt')
+        if ~strcmpi(spm_check_version,'octave') && usejava('desktop') && feature('ShowFigureWindows')
           edit(log_name{i});
         end
       end
     end
 
     % open file in editor if GUI is available
-    if ~strcmpi(spm_check_version,'octave') && usejava('jvm') && feature('ShowFigureWindows') && usejava('awt')
+    if ~strcmpi(spm_check_version,'octave') && usejava('desktop') && feature('ShowFigureWindows')
       edit(log_name{i});
     end
     if PID(i)>0
@@ -321,7 +321,7 @@ if isfield(job,'nproc') && job.nproc>0 && (~isfield(job,'process_index'))
     else
       %% conclusion without filelist
       spm_clf('Interactive'); 
-      cat_progress_bar('Init', sum( numel(job_data) ) ,'CAT-Preprocessing');      
+      cat_progress_bar('Init', sum( numel(job_data) ) ,'CAT-Preprocessing'); % (volumes completed by all processes)
       
       fprintf('\nStarted %d jobs with the following PIDs:\n',job.nproc);
       for i=1:job.nproc
@@ -717,7 +717,7 @@ if isfield(job,'nproc') && job.nproc>0 && (~isfield(job,'process_index'))
  
       % create mail report
       promptMessage = sprintf('Do you want to send error message?');
-      button = questdlg(promptMessage, 'Error message', 'Yes', 'No', 'Yes');
+      if usejava('desktop'), button = questdlg(promptMessage, 'Error message', 'Yes', 'No', 'Yes'); else, button = 'No'; end % (no dialog in non-desktop mode)
       if strcmpi(button, 'Yes')
         xmlfile = fullfile(pp,reportfolder,['cat_' ff '.xml']);
         logfile = fullfile(pp,reportfolder,['catlog_' ff '.txt']);

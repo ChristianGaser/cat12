@@ -271,13 +271,13 @@ function varargout = cat_parallelize(job,func,datafield)
         
         % open file in editor
         test = inf; 
-        if ~strcmpi(spm_check_version,'octave') && usejava('jvm') && feature('ShowFigureWindows') && usejava('awt')
+        if ~strcmpi(spm_check_version,'octave') && usejava('desktop') && feature('ShowFigureWindows')
           edit(log_name{i});
         end
       end
     end
 
-    if ~strcmpi(spm_check_version,'octave') && usejava('jvm') && feature('ShowFigureWindows') && usejava('awt')
+    if ~strcmpi(spm_check_version,'octave') && usejava('desktop') && feature('ShowFigureWindows')
       edit(log_name{i}); 
     end
     if PID(i)>0
@@ -310,8 +310,10 @@ function varargout = cat_parallelize(job,func,datafield)
          '         subsequent modules if you split the job into separate processes.\n\n']);
     else
       %% conclusion without filelist
-      spm_clf('Interactive'); 
-      cat_progress_bar('Init', sum( numel(job_data) ) ,'Processing','Jobs Started/Processed');      
+      if usejava('desktop') % (progress bar only in desktop mode)
+        spm_clf('Interactive'); 
+        cat_progress_bar('Init', n_subjects ,sprintf('%s (parallel)',func),'Subjects Completed');
+      end
       
       fprintf('\nStarted %d jobs with the following PIDs:\n',job.nproc);
       for i=1:job.nproc
@@ -347,7 +349,7 @@ function varargout = cat_parallelize(job,func,datafield)
         % A matrix gives a better overview of the status although the fieldnames of a structure are also nice 
         %   jobIDs = struct('subID',0,'jobID',0,'jobsubID',0,'started',0,'finished',0,'error',0,'pstarted',0,'pfinished',0);
         %
-        jobIDs      = zeros(sum( numel(job_data) ),9); 
+        jobIDs      = zeros(n_subjects,9); 
         for pi = 1:job.nproc
           for spi = 1:numel(job.process_index{pi})
             si = job.process_index{pi}(spi);
@@ -367,7 +369,7 @@ function varargout = cat_parallelize(job,func,datafield)
         PIDactive   = ones(size(catSID)); % active jobs
         activePIDs  = 1;                  % loop variable to have an extra loop
         cid         = 0;
-        while ( cid <= sum( numel(job_data) ) + 1 ) && activePIDs % plus 1 because only staring jobs are shown!
+        while ( cid <= n_subjects + 1 ) && activePIDs % (finished subjects; ends after the last process)
           pause(ptimesid); 
           if all( PIDactive==0 ), activePIDs = 0; end % if all jobs are finish, we can also stop looping
           %fprintf('--\n');
@@ -468,7 +470,7 @@ function varargout = cat_parallelize(job,func,datafield)
                           if jobIDs(jobSID,4)>0 && jobIDs(jobSID,7)==0 && jobIDs(jobSID,8)==0  
                             jobIDs(jobSID,7) = 1;
                             cat_io_cprintf([0 0 0.5],sprintf('  started  %d/%d (pjob %d: %d/%d): %s\n',...
-                              jobSID,sum( numel(job_data) ),  i, jobIDs(jobSID,3) , numel(jobs(i).(datafield)), ...
+                              jobSID,n_subjects,  i, jobIDs(jobSID,3) , numel(jobs(i).(datafield)), ...
                               spm_str_manip( jobs(i).(datafield)(si).(FN{1}){1}, 'k40') ));
                           end
                           
@@ -477,11 +479,11 @@ function varargout = cat_parallelize(job,func,datafield)
                             jobIDs(jobSID,8) = 1;
                             if jobIDs( jobSID , 6) == 0
                               cat_io_cprintf( [0 0.5 0] ,sprintf('  finished %d/%d (pjob %d: %d/%d): %s\n',...
-                                jobSID,sum( numel(job_data) ),  i, jobIDs(jobSID,3) , numel(jobs(i).(datafield)), ...
+                                jobSID,n_subjects,  i, jobIDs(jobSID,3) , numel(jobs(i).(datafield)), ...
                                 spm_str_manip( jobs(i).(datafield)(si).(FN{1}){1}, 'k40') ));
                             else
                               cat_io_cprintf( [1 0 0] ,sprintf('  failed   %d/%d (pjob %d: %d/%d): %s\n',...
-                                jobSID,sum( numel(job_data) ),  i, jobIDs(jobSID,3) , numel(jobs(i).(datafield)), ...
+                                jobSID,n_subjects,  i, jobIDs(jobSID,3) , numel(jobs(i).(datafield)), ...
                                 spm_str_manip( jobs(i).(datafield)(si).(FN{1}){1}, 'k40') ));
                             end
                             cid = cid + 1; 
@@ -491,7 +493,7 @@ function varargout = cat_parallelize(job,func,datafield)
                           if jobIDs(jobSID,4)>0 && jobIDs(jobSID,7)==0
                             jobIDs(jobSID,7) = 1;
                             cat_io_cprintf([0 0 0.5],sprintf('  started  %d/%d (pjob %d: %d/%d): %s\n',...
-                              jobSID,sum( numel(job_data) ),  i, jobIDs(jobSID,3) , numel(jobs(i).(datafield)), ...
+                              jobSID,n_subjects,  i, jobIDs(jobSID,3) , numel(jobs(i).(datafield)), ...
                               spm_str_manip( jobs(i).(datafield)(si).(FN{1}){1}, 'k40') ));
                           end
                           
@@ -569,9 +571,8 @@ function varargout = cat_parallelize(job,func,datafield)
                 try
                   catSIDlast(i) = catSID(i);
                   cat_io_cprintf([ 0 0 0 ],sprintf('  %d/%d (pjob %d: %d/%d): %s\n',...
-                    sum(catSID) ,sum( numel(job_data) ),  i,  catSID(i), numel(jobs(i).(datafield)), ...
+                    sum(catSID) ,n_subjects,  i,  catSID(i), numel(jobs(i).(datafield)), ...
                     spm_str_manip( jobs(i).(datafield){catSID(i)} , 'k40') )); 
-                  cid = max( cid + 1 , sum(catSID) ); 
                 end
               end
             end
@@ -579,12 +580,10 @@ function varargout = cat_parallelize(job,func,datafield)
           
           % further error handling of different functions
           % 'Error using MATLABbatch system'
-          
-          
-          %
-          cat_progress_bar('Set', cid );
-                  
-          
+          % finished subjects of file lists: all subjects before the last started
+          % one and all subjects of ended processes (structures are counted above)
+          if ~isstruct( jobs(1).(datafield) ), cid = sum( max(0, catSID - PIDactive) ); end
+          if usejava('desktop'), cat_progress_bar('Set', min(cid,n_subjects) ); end
         end
         
       end
@@ -720,6 +719,6 @@ function varargout = cat_parallelize(job,func,datafield)
        '         subsequent modules if you split the job into separate processes.\n\n']);
   end
 
-  cat_progress_bar('Clear');
+  if usejava('desktop'), cat_progress_bar('Clear'); end
   return
 end
