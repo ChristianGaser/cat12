@@ -40,7 +40,10 @@ global cat_err_res
 stime  = cat_io_cmd('SPM preprocessing 2 (write)'); if job.extopts.verb>1, fprintf('\n'); end
 stime2 = cat_io_cmd('  Write Segmentation','g5','',job.extopts.verb-1);
 if ~isfield(res,'segsn')
-  [Ysrc,Ycls,Yy] = cat_spm_preproc_write8(res,zeros(max(res.lkp),4),zeros(1,2),[0 0],0,0);
+  % RD20261204: SPM API of cat_spm_preproc_write8 (classes returned by tc(:,5),
+  % bias corrected image and deformation as CAT outputs 5 and 6)
+  [Ycls,~,~,~,Ysrc,Yy] = cat_spm_preproc_write8(res,[zeros(max(res.lkp),4) true(max(res.lkp),1)],zeros(1,2),[0 0],0,0);
+  Ycls = Ycls{1};
 else
   % old SPM segment
   [Ysrc,Ycls,Yy] = cat_spm_preproc_write(res.segsn,...

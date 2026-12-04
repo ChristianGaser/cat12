@@ -1,7 +1,7 @@
 function results = cat_spm_preproc8(obj)
 % Combined Segmentation and Spatial Normalisation
 %
-% FORMAT results = spm_preproc8(obj)
+% FORMAT results = cat_spm_preproc8(obj)
 %
 % obj is a structure, and must have the following fields...
 %    image    - a structure (array) of handles of individual scans,
@@ -58,7 +58,33 @@ function results = cat_spm_preproc8(obj)
 %    results.vr     = obj.vr;
 %    results.ll     = Log-likelihood.
 %
-%_______________________________________________________________________
+% CAT extensions (RD20261204, formerly obj.refined):
+%    obj.CAT      - processing level
+%                   0 - original SPM
+%                   1 - CAT legacy of the CAT preprocessing (default, as
+%                       used by cat_run_job): wp_reg 1 instead of 100, up
+%                       to 60 outer iterations, stopping criteria by
+%                       obj.newtol, heavy-to-light regularisation of all
+%                       warping terms, rng random numbers, and the
+%                       log-likelihood per voxel in results.ll
+%                   2 - CAT-SPM: SPM estimation with a minimum noise level
+%    obj.noise    - minimum noise level of the estimation relative to the
+%                   WM intensity (default 0.04 for CAT 2, otherwise 0)
+%    obj.bbox     - estimation only within the TPM box plus obj.bbox mm
+%                   (NaN or not given - off)
+%    obj.Twarpsk  - sampling step of a given obj.Twarp estimated with
+%                   another sampling distance (multi-resolution, see
+%                   cat_spm_preproc_run job.warp.samp)
+%    obj.tol      - stopping criterion (default 1e-4)
+%    obj.newtol   - stopping criteria of CAT 1 (-1 - SPM, 0 - SPM with more
+%                   iterations, 1 - optimal (default of CAT 1), 2 - accurate)
+%    obj.regsched - warping regularisation schedule 'spm' or 'cat' (test
+%                   option; default 'cat' for CAT 1, otherwise 'spm')
+%    results.CAT, results.noise, results.sk, results.lllog (and for CAT 1
+%    results.llpc and results.AUC of the stopping criteria)
+%
+%__________________________________________________________________________
+%
 % The general principles are described in the following paper, but some
 % technical details differ.  These include a different parameterisation
 % of the deformations, the ability to use multi-channel data and the
@@ -67,201 +93,25 @@ function results = cat_spm_preproc8(obj)
 %
 % Ashburner J & Friston KJ. "Unified segmentation".
 % NeuroImage 26(3):839-851 (2005).
-%_______________________________________________________________________
-% Copyright (C) 2008 Wellcome Trust Centre for Neuroimaging
+%__________________________________________________________________________
+
 % John Ashburner
-% ______________________________________________________________________
+% Copyright (C) 2012-2022 Wellcome Centre for Human Neuroimaging
 %
-% Christian Gaser, Robert Dahnke
+% CAT extensions: Christian Gaser, Robert Dahnke
 % Structural Brain Mapping Group (https://neuro-jena.github.io)
-% Departments of Neurology and Psychiatry
-% Jena University Hospital
-% ______________________________________________________________________
+% Departments of Neurology and Psychiatry, Jena University Hospital
 % $Id$
 
-% RD20261109: Processing level (obj.refined) that sets the defaults of the
-%             following options (that can still be set by obj):
-%             0 .. original SPM (wp_reg 100, 30 iterations, SPM stopping
-%                  criteria and warp regularisation, no further options)
-%             1 .. CAT (default, as used by cat_run_job)
-%             2 .. refined CAT (varreg 'robust' [2 Inf], redgaus 1,
-%                  varmin 0.04, varprior [0.05 0], bgprior, opened obj.msk,
-%                  and masked voxels labelled without wp in the write step)
-if isfield(obj,'refined') && ~isempty(obj.refined)
-  refined = obj.refined;
-else
-  refined = 1;
-end
-spmorig = refined==0;
+wp_reg    = 100; % Bias wp towards 1/Kb
 
-% RD20200301: The wp_reg parameter was changed in SPM12 R7771 to 100 but
-%             we observed several processing problems in the initial SPM
-%             parameter estimation in cat_run but also in cat_main_gintnorm.
-if spmorig
-  wp_reg  = 100; % Bias wp towards 1/Kb
-else
-  wp_reg  = 1;   % Bias wp towards 1/kB
-end
-
-% RD20261103: Optional regularisation of the Gaussian variances in each
-%             M-step (obj.varreg, off by default, single channel only). In 
-%             data with low noise (e.g. after SANLM), the GM Gaussian is 
-%             widened by the partial volume with CSF and WM, whereas the WM
-%             Gaussian stays narrow, so that GM takes the GM/WM boundary.
-%             .mode ''       .. no regularisation (default)
-%                   'robust' .. SD of the Gaussians (without the background
-%                               class, whose SD describes the noise floor)
-%                               limited to exp(m - .par(1)*s) and
-%                               exp(m + .par(end)*s), with m and s the mean
-%                               and SD of the log(SD) weighted by the voxels
-%                               of each Gaussian (Inf = no limit on this side)
-%             .par  [lower upper] or one value for both (default [1 Inf]).
-%             Only the lower limit is required against the collapse of
-%             narrow classes (WM in noise-free data), whereas the upper limit
-%             changed the head classes between sites (2026-11-04).
-if isfield(obj,'varreg') && isfield(obj.varreg,'mode') && ~isempty(obj.varreg.mode) && numel(obj.image)==1
-  varreg = obj.varreg;
-  if ~isfield(varreg,'par'), varreg.par = [1 Inf]; end
-elseif refined==2 && ~isfield(obj,'varreg') && numel(obj.image)==1
-  varreg = struct('mode','robust','par',[2 Inf]);
-else
-  varreg = struct('mode','');
-end
-
-% RD20261104: Optional reduction of the number of Gaussians (obj.redgaus,
-%             off by default). The Gaussians of obj.lkp are the maximum.
-%             After the first outer iteration, a class with more than one
-%             Gaussian loses one (its two closest Gaussians are merged) if
-%             the whole class is not wider than a typical Gaussian, i.e.
-%             log(SD of the class) <= mean + .redgaus * std of the voxel
-%             weighted log(SD) of all Gaussians (without the background,
-%             as varreg 'robust'). Hence, the model is simplified if the tissue
-%             is homogeneous or not differentiable (e.g. in noisy data or
-%             other contrasts). An optional second value sets the maximum
-%             number of reductions per class (default 1, one per outer
-%             iteration from iteration 2 on).
-if isfield(obj,'redgaus') && ~isempty(obj.redgaus) && ~isnan(obj.redgaus(1))
-  redgaus = obj.redgaus(1);
-  if numel(obj.redgaus) > 1, redn = obj.redgaus(2); else, redn = 1; end
-elseif refined==2 && ~isfield(obj,'redgaus')
-  redgaus = 1; redn = 1;
-else
-  redgaus = NaN; redn = 0;
-end
-
-% RD20261107: Optional minimum SD of all Gaussians (obj.varmin, incl. the
-%             background, all channels) relative to the global SD of the
-%             signal (Kb*sqrt(vr0), i.e. the BG/tissue contrast), to avoid
-%             the collapse of narrow Gaussians, e.g. of the background in
-%             low-noise data, where the noise is then labelled as tissue.
-%             In IXI, the global SD is about 0.3 of the WM intensity and
-%             the tissue SDs are > 0.04 of it, whereas one BG Gaussian of
-%             the SPM TPM fell to 0.004-0.015, so 0.03 (~1% of the WM
-%             intensity) only limits such collapsed Gaussians.
-%             (default 0 = off, refined 0.04)
-if isfield(obj,'varmin') && ~isempty(obj.varmin)
-  varmin = obj.varmin;
-else
-  varmin = 0.04 * (refined==2);
-end
-
-% RD20261108: Optional variance prior of the background Gaussians
-%             (obj.varprior, weight a) with a weight that grows with the
-%             size of each Gaussian (Wishart-style prior with nu = a*mom0
-%             instead of N), so that vr = (vr_ML + a*vr0)/(1+a) independent
-%             of the number of voxels. The original prior (weight N = 1
-%             voxel) has no effect in large classes such as the background,
-%             whose tail is taken by the wide head classes in the E-step,
-%             so that its variance is estimated only from the core of the
-%             noise and gets narrower with each iteration (e.g. HR075: SD
-%             0.016 of the BG model vs. 0.024 of the noise, in units of WM).
-%             The reference vr0 (global SD/Kb, about 0.05 of WM) widens the
-%             narrow BG Gaussians (HR075 with 0.2: SD ~0.025). An optional
-%             second value is the weight of all other Gaussians, which is
-%             off by default, as it changed the GM/WM interface (WM
-%             overestimation with 0.2).
-%             (default 0 = off, refined [0.05 0])
-if isfield(obj,'varprior') && ~isempty(obj.varprior)
-  varprior = obj.varprior;
-else
-  varprior = [0.05 0] * (refined==2);
-end
-if isscalar(varprior), varprior(2) = 0; end
-
-% RD20261108: Optional prior of the voxels outside the TPM box (obj.bgprior)
-%             in the write function (results.bgprior). SPM uses the mean of
-%             the first TPM slice below the box (e.g. 0.63 BG and 0.29 soft
-%             tissue in mni0R1p5_TPM6) multiplied by the class weights wp,
-%             what labelled the neck and the background noise below the TPM
-%             as tissue as the BG weight is low (e.g. 0.007 vs. 0.023). If
-%             set, these voxels are labelled by their likelihood and the
-%             TPM prior without wp (as voxels with 0 or NaN). The fit itself
-%             is not changed, as it does not use the voxels below the TPM.
-%             (default 0 = off, refined 1)
-if isfield(obj,'bgprior') && ~isempty(obj.bgprior)
-  bgprior = obj.bgprior;
-else
-  bgprior = refined==2;
-end
-
-% RD20261113: Optional minimum noise level of the data used for the
-%             estimation (obj.noise, e.g. 0.01 = 1%). Gaussian noise with
-%             an SD of obj.noise times the reference intensity of each
-%             channel (the highest TPM-weighted mean intensity of the brain
-%             classes 1-3 at the initial registration, i.e. WM in T1w) is
-%             added to the sampled voxels, similar to the histogram
-%             smoothing in the affine registration (cat_spm_maff8). In
-%             low-noise data (e.g. BWP without noise or after strong
-%             denoising) the narrow WM Gaussian otherwise lost the GM/WM
-%             boundary to GM (BWP pn0: GM +36%, WM -50%). Noise adds as
-%             variance, so noisy data (e.g. 3%) is almost unchanged
-%             (sqrt(3^2+1^2) = 3.16%). Only the estimation uses the noisy
-%             data, the write step labels the original image.
-%             (default 0 = off)
-if isfield(obj,'noise') && ~isempty(obj.noise)
-  addnoise = obj.noise;
-else
-  addnoise = 0;
-end
-
-% RD20261118: Optional correction of the GM class weight for disturbed
-%             images (obj.wpcorr = strength, 0 = off, 1 = rule of MR-ART).
-%             Motion (and noise) shift the class weight wp from GM to the
-%             neighbouring classes (CSF, bone) and SPM underestimates GM
-%             (MR-ART motion score 3: GM -7 %).  The shift follows the
-%             spread of the WM class (SD/mean of the WM mixture, without
-%             the added noise floor obj.noise), which is estimated from the
-%             scan itself:  ln(wGM/wWM) -= 6.3 * dSD  (MRARTfull, 288 motion/
-%             standard pairs, r = -0.77; the same slope over all scans).
-%             After the estimation the ratio is raised once by
-%               wpcorr * 6.3 * min(0.05, max(0, sdWM - 0.041))
-%             with 0.041 = median WM spread of the motion-free MR-ART scans.
-%             Only the image being segmented is used (no group statistics).
-%             (default 0 = off)
-if isfield(obj,'wpcorr') && ~isempty(obj.wpcorr)
-  wpcorr = obj.wpcorr;
-else
-  wpcorr = 0;
-end
-wpcorr_par = [6.3 0.041 0.05]; % slope, motion-free WM spread, maximum excess
-
-% RD20261119: Type of the added noise (obj.noisetype, see obj.noise):
-%             'rician' adds complex Gaussian noise and takes the magnitude
-%             (MR magnitude images: Rician/non-central chi noise with its
-%             positive bias in dark regions), 'gauss' adds Gaussian noise
-%             (real-valued data with relevant negative values, e.g. real/
-%             phase-sensitive reconstructions, CT, quantitative maps), and
-%             'auto' (default) selects 'gauss' for a channel with more than
-%             1% clearly negative values (below -0.5 x the added noise) and
-%             'rician' otherwise (small negative values of interpolations
-%             are ignored).
-% RD20261201: estimation only within the TPM box plus obj.bbox mm (NaN/absent - off, see cat_spm_preproc_run job.warp.bbox)
-usebbox = isfield(obj,'bbox') && ~isempty(obj.bbox) && ~any(isnan(obj.bbox));
-if isfield(obj,'noisetype') && ~isempty(obj.noisetype)
-  noisetype = obj.noisetype;
-else
-  noisetype = 'auto';
-end
+% CAT: processing level and options (see help)
+if isfield(obj,'CAT') && ~isempty(obj.CAT), CAT = obj.CAT; else, CAT = 1; end
+if CAT==1, wp_reg = 1; end % RD20200301: SPM12 R7771 (100) caused problems in the CAT preprocessing
+catiter   = CAT==1;        % RD202012: CAT legacy iterations (more and longer loops)
+if isfield(obj,'regsched') && ~isempty(obj.regsched), regcat = strcmpi(obj.regsched,'cat'); else, regcat = CAT==1; end
+if isfield(obj,'noise') && ~isempty(obj.noise) && ~any(isnan(obj.noise)), addnoise = obj.noise; else, addnoise = 0.04*(CAT==2); end
+usebbox   = isfield(obj,'bbox') && ~isempty(obj.bbox) && ~any(isnan(obj.bbox));
 
 Affine    = obj.Affine;
 tpm       = obj.tpm;
@@ -288,21 +138,13 @@ kron = @(a,b) spm_krutil(a,b);
 
 % Some random numbers are used, so initialise random number generators to
 % give the same results each time.
-%rng('default');
-
 % These will eventually need changing
 % because using character strings to control RAND and RANDN is deprecated.
-% Updated RD20200125
-% this function adds noise to the data to stabilize processing and we
-% have to define a specific random pattern to get the same results each time
-if spmorig % RD20261110: legacy generators as in SPM
-    warning('off','MATLAB:RandStream:ActivatingLegacyGenerators')
-    randn('state',0); rand('state',0); %#ok<RAND>
-elseif exist('rng','file') == 2
-    rng('default'); rng(0);
-else
-    rand('state',0); randn('state',0); %#ok<RAND>
-end
+warning('off','MATLAB:RandStream:ActivatingLegacyGenerators')
+randn('state',0);
+rand('state',0);
+% rng(0,'twister'); % Replicable random numbers
+if CAT==1, rng('default'); rng(0); end % RD20200125: CAT legacy
 
 % Fudge Factor - to (approximately) account for non-independence of voxels.
 % Note that variances add, and that Var[a*x + b*y] = a^2*Var[x] + b^2*Var[y]
@@ -323,7 +165,7 @@ ff   = prod(4*pi*(s./vx./sk).^2 + 1)^(1/2);
 spm_diffeo('boundary',1);
 
 % Initialise Deformation
-%-----------------------------------------------------------------------
+%--------------------------------------------------------------------------
 % This part is fiddly because of the regularisation of the warps.
 % The fact that displacement fields are only parameterised every few
 % voxels means that the functions in spm_diffeo need tweaking to
@@ -358,7 +200,7 @@ end
 
 
 % Initialise bias correction
-%-----------------------------------------------------------------------
+%--------------------------------------------------------------------------
 N    = numel(V);
 cl   = cell(N,1);
 args = {'C',cl,'B1',cl,'B2',cl,'B3',cl,'T',cl,'ll',cl};
@@ -393,44 +235,32 @@ for n=1:N
     end
 end
 
-% =========================================================================
-outputGUIlevel = 2; % output of command line report of outer iterations
-AUCprint = [1 1 1]; % plot different stop criterial in the interactive SPM window  
-ll       = -Inf;    % default ll parameter
-lllog    = [];      % ll log paraemter to estimate further ratings
-if isfield(obj,'newtol'), newtol = obj.newtol; elseif spmorig, newtol = -1; else, newtol = 1; end % use new interation criteria (-1-SPM,0-no,1-yes-optimal,2-accurate)
-if isfield(obj,'tol'),    tol1   = obj.tol;    else, tol1   = 1e-4; end % Stopping critera, for higher accuracy, use a smaller values
-if newtol==1 % faster inner iteration, default 1e-4
-  tol11  = 1e-2; % should be ok 
-elseif newtol==2
-  tol11  = 1e-4; % SPM default 
-else
-  tol11  = tol1; % current CAT default
-end 
-if cat_get_defaults('extopts.expertgui') >= outputGUIlevel
-  fprintf('\n  cat_spm_preproc8: newtol=%d, tol1=%1.0e, tol11=%1.0e', newtol, tol1, tol11); 
+
+ll     = -Inf;
+tol1   = 1e-4; % Stopping criterion.  For more accuracy, use a smaller value
+if isfield(obj,'tol'), tol1 = obj.tol; end
+% RD202012/RD202202: CAT legacy stopping criteria (obj.newtol, see help)
+if isfield(obj,'newtol'), newtol = obj.newtol; elseif CAT==1, newtol = 1; else, newtol = -1; end
+if newtol==1, tol11 = 1e-2; elseif newtol==2, tol11 = 1e-4; else, tol11 = tol1; end % inner loops
+if CAT==1 && cat_get_defaults('extopts.expertgui') >= 2
+    fprintf('\n  cat_spm_preproc8: newtol=%d, tol1=%1.0e, tol11=%1.0e', newtol, tol1, tol11);
 end
-% =========================================================================
+lllog  = []; % log of ll (RD202202)
+AUCO   = [];
+
 if isfield(obj,'msk') && ~isempty(obj.msk)
     VM = spm_vol(obj.msk);
     if sum(sum((VM.mat-V(1).mat).^2)) > 1e-6 || any(VM.dim(1:3) ~= V(1).dim(1:3))
         error('Mask must have the same dimensions and orientation as the image.');
     end
-    if refined==2
-        % RD20261110: opening of the mask (in 3D and in memory, keeping the
-        % mask values) to remove small isolated regions
-        Ym       = spm_read_vols(VM);
-        VM.dat   = single(Ym .* cat_vol_morph(Ym>0,'o'));
-        VM.dt    = [spm_type('float32') 0];
-        VM.pinfo = [1;0;0];
-        clear Ym
-    end
 end
 
 % Load the data
-%-----------------------------------------------------------------------
+%--------------------------------------------------------------------------
 nm      = 0; % Number of voxels
 
+% For integer data types, add a tiny amount of random noise to prevent aliasing
+% effects due to "bias" correction.
 scrand = zeros(N,1);
 for n=1:N
     if spm_type(V(n).dt(1),'intt')
@@ -504,8 +334,20 @@ for z=1:length(z0)
     buf(z).dat = zeros([buf(z).nm,Kb],'single');
 end
 
-% RD20261113: minimum noise level (see obj.noise)
-noiseref = zeros(1,N);
+% RD20261113: Minimum noise level of the data used for the estimation
+% (obj.noise, e.g. 0.04 = 4%). Noise with an SD of obj.noise times the
+% reference intensity of each channel (the highest TPM-weighted mean
+% intensity of the brain classes 1-3 at the initial registration, i.e. WM in
+% T1w) is added to the sampled voxels, similar to the histogram smoothing in
+% the affine registration (spm_maff8). In low-noise data (e.g. BWP without
+% noise or after strong denoising) the narrow WM Gaussian otherwise lost the
+% GM/WM boundary to GM (BWP pn0: GM +36%, WM -50%). Noise adds as variance,
+% so noisy data is almost unchanged. Only the estimation uses the noisy
+% data, the write step labels the original image. RD20261119: Gaussian noise
+% for channels with more than 1% clearly negative values (below -0.5 x the
+% added noise; e.g. CT, real-valued reconstructions), otherwise Rician noise
+% (magnitude of complex Gaussian noise, MR magnitude images).
+noiseref = zeros(1,N); ntype = repmat({''},1,N);
 if any(addnoise > 0)
     if isscalar(addnoise), addnoise = repmat(addnoise,1,N); end
     kb  = 1:min(3,Kb);                       % brain classes (GM, WM, CSF)
@@ -521,16 +363,13 @@ if any(addnoise > 0)
         end
     end
     noiseref = max(sfp ./ max(eps,sp),[],2)';
-    ntype = repmat({noisetype},1,N);
-    if strcmpi(noisetype,'auto') % RD20261119: Gaussian for data with relevant negative values
-        for n=1:N
-            nn = 0; nt = 0;
-            for z=1:length(z0)
-                if ~buf(z).nm, continue; end
-                nn = nn + sum(buf(z).f{n} < -0.5*addnoise(n)*noiseref(n)); nt = nt + buf(z).nm;
-            end
-            if nn/max(1,nt) > 0.01, ntype{n} = 'gauss'; else, ntype{n} = 'rician'; end
+    for n=1:N
+        nn = 0; nt = 0;
+        for z=1:length(z0)
+            if ~buf(z).nm, continue; end
+            nn = nn + sum(buf(z).f{n} < -0.5*addnoise(n)*noiseref(n)); nt = nt + buf(z).nm;
         end
+        if nn/max(1,nt) > 0.01, ntype{n} = 'gauss'; else, ntype{n} = 'rician'; end
     end
     mom1(:) = 0; mom2(:) = 0;
     for z=1:length(z0)
@@ -552,16 +391,10 @@ end
 
 % Construct a ``Wishart-style prior'' (vr0)
 vr0 = diag(mom2./mom0 - (mom1./mom0).^2)/Kb^2;
-vrmin = (varmin*Kb)^2*diag(vr0); % RD20261107: minimum variance (see obj.varmin)
-%for n=1:N
-%    if spm_type(V(n).dt(1),'intt')
-%        vr0(n,n) = vr0(n,n) + 0.083*V(n).pinfo(1,1);
-%    end
-%end
 
 
 % Create initial bias field
-%-----------------------------------------------------------------------
+%--------------------------------------------------------------------------
 llrb = 0;
 for n=1:N
     B1 = chan(n).B1;
@@ -586,7 +419,7 @@ if isfield(obj,'wp')
 else
     wp = ones(1,Kb)/Kb;
 end
-for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30 
+for iter=1:(30 + 30*catiter)
 
     % Load the warped prior probability images into the buffer
     %------------------------------------------------------------
@@ -601,10 +434,10 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
 
     if iter==1
         % Starting estimates for intensity distribution parameters
-        %-----------------------------------------------------------------------
+        %------------------------------------------------------------------
         if use_mog
             % Starting estimates for Gaussian parameters
-            %-----------------------------------------------------------------------
+            %--------------------------------------------------------------
             if isfield(obj,'mg') && isfield(obj,'mn') && isfield(obj,'vr')
                 mg = obj.mg;
                 mn = obj.mn;
@@ -637,8 +470,7 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
                 vr1 = zeros(N,N);
                 for k1=1:Kb
                     mn(:,k1)   = mm1(:,k1)/(mm0(k1)+tiny);
-                   %vr(:,:,k1) = (mm2(:,:,k1) - mm1(:,k1)*mm1(:,k1)'/mm0(k1))/(mm0(k1)+tiny);
-                    vr1 = vr1 + (mm2(:,:,k1) - mm1(:,k1)*mm1(:,k1)'/mm0(k1));
+                    vr1        = vr1 + (mm2(:,:,k1) - mm1(:,k1)*mm1(:,k1)'/mm0(k1));
                 end
                 vr1 = (vr1+N*vr0)/(sum(mm0)+N);
                 for k1=1:Kb
@@ -648,7 +480,7 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
             end
         else
             % Starting estimates for histograms
-            %-----------------------------------------------------------------------
+            %--------------------------------------------------------------
             for n=1:N
                 maxval = -Inf;
                 minval =  Inf;
@@ -674,19 +506,11 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
         end
     end
 
-    if iter>=2 && iter<=1+redn && use_mog && ~isnan(redgaus) % RD20261104: optional reduction of the Gaussians
-        ngaus0 = accumarray(lkp(:),1,[Kb 1])';
-        [mg,mn,vr,lkp] = reduceGaussians(mg,mn,vr,mom0,lkp,redgaus);
-        K      = numel(lkp);
-        lllog  = []; % new model, new ll-log
-        my_fprintf('Gaussians: %s > %s\n',mat2str(ngaus0),mat2str(accumarray(lkp(:),1,[Kb 1])'));
-    end
-
-    for iter1=1:8 + 8*(iter==1 && ~spmorig) % double initial iterations
+    for iter1=1:8 + 8*(iter==1 && catiter)
         if use_mog
-            %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+            %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
             % Estimate cluster parameters
-            %------------------------------------------------------------
+            %--------------------------------------------------------------
             for subit=1:20
                 oll  = ll;
                 mom0 = zeros(K,1)+tiny; % Initialise moments
@@ -723,35 +547,24 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
                     mn(:,k)   = mom1(:,k)/(mom0(k)+tiny);      % US eq. 23
                     vr(:,:,k) = (mom2(:,:,k) - mom1(:,k)*mom1(:,k)'/mom0(k) + N*vr0)/(mom0(k)+N); % US eq. 25
                 end
-                if any(varprior>0) % RD20261108: variance prior relative to the class size (see obj.varprior)
-                    for k=1:K
-                        a = varprior(1 + (lkp(k)<Kb)); % BG or other Gaussians
-                        vr(:,:,k) = (vr(:,:,k) + a*vr0) / (1 + a);
-                    end
-                end
-                if ~isempty(varreg.mode) % RD20261103: optional variance regularisation
-                    vr = regVariance(vr,mom0,lkp,varreg);
-                end
-                if varmin>0, vr = minVariance(vr,vrmin); end % RD20261107
                 for k1=1:Kb
-                    wp(k1) = (sum(mom0(lkp==k1)) + wp_reg*1)/(mgm(k1) + wp_reg*Kb); % bias the solution towards 1/kB
+                    wp(k1) = (sum(mom0(lkp==k1)) + wp_reg*1)/(mgm(k1) + wp_reg*Kb); % bias the solution towards 1/Kb
                 end
                 wp = wp/sum(wp);
 
                 if subit>1 || iter>1
                     spm_plot_convergence('Set',ll);
-                    lllog = [lllog ll]; %#ok<AGROW> % RD202202: added to track changes
+                    lllog = [lllog ll]; %#ok<AGROW>
                 end
-                if subit>1+~spmorig && ll-oll<tol1*nm % RD202012: increased to minimum iteration - default was subit>1 
+                if subit>1+catiter && ll-oll<tol1*nm
                     % Improvement is small, so go to next step
                     break;
                 end
             end
-            
         else
-            %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+            %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
             % Estimate histogram parameters
-            %------------------------------------------------------------
+            %--------------------------------------------------------------
 
             % Compute regularisation for histogram smoothing
             for n=1:N
@@ -801,9 +614,9 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
 
                 if subit>1 || iter>1
                     spm_plot_convergence('Set',ll);
-                    lllog = [lllog ll]; %#ok<AGROW> % RD202202: added to track changes
+                    lllog = [lllog ll]; %#ok<AGROW>
                 end
-                if subit>1+~spmorig && ll-oll<tol11*nm % RD202012: increased to minimum iteration - default was subit>1 
+                if subit>1+catiter && ll-oll<tol11*nm
                     % Improvement is small, so go to next step
                     break;
                 end
@@ -816,29 +629,19 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
                 chan(n).grad2 = convn(chan(n).alph,[1  -2  1  ]'*chan(n).interscal(2)^2,'same');
             end
         end
-        
-        if spmorig % original SPM
-            if iter1 > 1 && ~((ll-ooll)>2*tol1*nm), break; end
-            ooll = ll;
-        elseif refined==2
-            % RD20261110: test before the update of ooll (otherwise ll-ooll
-            % is 0 and the loop always stops at iter1=3, as for refined 1)
-            if iter1 > 2 && ~((ll-ooll)>2*tol11*nm) || isnan(ll), break; end
-            ooll = ll;
-        else
-            ooll = ll; 
+ 
+        if ~catiter && iter1 > 1 && ~((ll-ooll)>2*tol1*nm), break; end
+        ooll = ll;
+        if catiter && (iter1 > 2 && ~((ll-ooll)>2*tol11*nm) || isnan(ll)), break; end % CAT legacy (ll-ooll is 0 here)
 
-            if iter1 > 2 && ~((ll-ooll)>2*tol11*nm) || isnan(ll), break; end % RD202012: increased to minimum iteration - default was subit>1 
-        end
-        
 
-        %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+        %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
         % Estimate bias
         % Note that for multi-spectral data, the covariances among
         % channels are not computed as part of the second derivatives.
         % The aim is to save memory, and maybe make the computations
         % faster.
-        %------------------------------------------------------------
+        %------------------------------------------------------------------
 
         if use_mog
             pr = zeros(size(vr)); % Precisions
@@ -902,7 +705,7 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
                         clear wt1 wt2 b3
                     end
 
-                    oll     = ll;
+                    oll     = ll;        % Previous log-likelihood - for checking improvements
                     C       = chan(n).C; % Inverse covariance of priors
                     oldT    = chan(n).T;
 
@@ -925,7 +728,7 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
                         end
                         llrb = 0;
                         for n1=1:N, llrb = llrb + chan(n1).ll; end
-                        ll    = llr+llrb;
+                        ll   = llr+llrb;
                         for z=1:length(z0)
                             if ~buf(z).nm, continue; end
                             if use_mog
@@ -937,6 +740,8 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
                             end
                             clear q
                         end
+
+                        % Decide whether to accept new estimates
                         if ll>=oll
                             spm_plot_convergence('Set',ll);
                             my_fprintf('Bias-%d:\t%g\t%g\t%g :o)\n', n, ll, llr,llrb);
@@ -951,7 +756,7 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
                     clear oldT
                 end
             end
-            if subit > 1+~spmorig && ~(ll-oll>tol1*nm) || isnan(ll) % RD202012: increased to minimum iteration - default was subit>1 
+            if subit > 1+catiter && ~(ll-oll>tol1*nm) || isnan(ll)
                 % Improvement is only small, so go to next step
                 break;
             end
@@ -960,7 +765,7 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
         if iter==1 && iter1==1
             % Most of the log-likelihood improvements are in the first iteration.
             % Show only improvements after this, as they are more clearly visible.
-            spm_plot_convergence('Clear'); lllog = []; % reset also the ll-log  
+            spm_plot_convergence('Clear'); lllog = [];
             spm_plot_convergence('Init','Processing','Log-likelihood','Iteration');
 
            if use_mog && numel(obj.lkp) ~= numel(lkp)
@@ -986,16 +791,15 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
                     vr(:,:,lkp==k1) = repmat(vr1(:,:,k1)*(1-w),[1,1,kk]);
                     mg(lkp==k1)     = 1/kk;
                 end
-                if varmin>0, vr = minVariance(vr,vrmin); end % RD20261107
             end
         end
     end
 
 
 
-    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+    %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
     % Estimate deformations
-    %------------------------------------------------------------
+    %----------------------------------------------------------------------
     ll_const = 0;
     ll       = llr+llrb;
     if use_mog
@@ -1108,33 +912,15 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
         end
 
         % Heavy-to-light regularisation
-        if spmorig && ~isfield(obj,'Twarp') % original SPM
+        if ~isfield(obj,'Twarp')
             scal   = 2^max(10-iter,0);
             prm    = param;
             prm(6) = param(6)*scal;
-        elseif ~isfield(obj,'Twarp')
-            switch iter
-            case 1
-                prm = [param(1:3) 256*param(4:8)];
-            case 2
-                prm = [param(1:3) 128*param(4:8)];
-            case 3
-                prm = [param(1:3)  64*param(4:8)];
-            case 4
-                prm = [param(1:3)  32*param(4:8)];
-            case 5
-                prm = [param(1:3)  16*param(4:8)];
-            case 6
-                prm = [param(1:3)  8*param(4:8)];
-            case 7
-                prm = [param(1:3)  4*param(4:8)];
-            case 8
-                prm = [param(1:3)  2*param(4:8)];
-            otherwise
-                prm = [param(1:3)    param(4:8)];
-            end
         else
-            prm = [param(1:3)   param(4:8)];
+            prm = [param(1:3) param(4:8)];
+        end
+        if regcat && ~isfield(obj,'Twarp') % CAT legacy: all warping terms 256 -> 1 over 9 iterations
+            prm = [param(1:3) 2^max(9-iter,0)*param(4:8)];
         end
 
         % Add in the first derivatives of the prior term
@@ -1148,7 +934,7 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
         for line_search=1:12
             Twarp1 = Twarp - armijo*Update; % Backtrack if necessary
 
-            % Recompute objective funciton
+            % Recompute objective function
             llr1   = -0.5*sum(sum(sum(sum(Twarp1.*bsxfun(@times,spm_diffeo('vel2mom',bsxfun(@times,Twarp1,1./sk4),prm),1./sk4)))));
             ll1    = llr1+llrb+ll_const;
             for z=1:length(z0)
@@ -1177,11 +963,9 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
                 % Better.  Accept the new solution.
                 spm_plot_convergence('Set',ll1);
                 my_fprintf('Warp:\t%g\t%g\t%g :o)\t(%g)\n', ll1, llr1,llrb,armijo);
-                if ~isnan(llr1) % ignore in case of NAN 
-                  ll     = ll1;
-                  llr    = llr1;
-                  Twarp  = Twarp1;
-                end
+                ll     = ll1;
+                llr    = llr1;
+                Twarp  = Twarp1;
                 break
             end
         end
@@ -1194,97 +978,13 @@ for iter=1:(30 + 30*~spmorig) % RD202012: increased from 30
         oll = ll;
     end
 
-    % RD202202: Estimate something like the AUC to assure that no larger 
-    %           changes appear in the last iterations, ie. that the process
-    %           is stable 
-    nlllog = (lllog - min(lllog)) / (max(lllog) - min(lllog));  % save ll  
-    llpc   = ((ll   - min(lllog)) / (max(lllog) - min(lllog) )) ./ ...
-             ((ooll - min(lllog)) / (max(lllog) - min(lllog) )); % test relative changes between the outer loops
-    AUC    = sum(nlllog) / numel(nlllog);
-    AUC(isnan(AUC)) = 1; 
-    
-    % visualize stop criteria for experts
-    if cat_get_defaults('extopts.expertgui') >= outputGUIlevel
-      % print the minimum iteration critieria 
-      Finter = spm_figure('FindWin','Interactive');
-      if ~exist('Faxes','var')
-        Faxes  = findobj(Finter,'Type','Axes'); 
-      end
-      if  ~exist('Faxes','var') && isemtpy(Faxes)
-        ydata  = get(findobj(Finter,'Type','Line'),'ydata'); 
-        xdata  = get(findobj(Finter,'Type','Line'),'xdata'); 
-        if iscell(ydata) 
-          ydata = ydata{ cellfun(@numel,ydata)>2 };
-          xdata = xdata{ cellfun(@numel,xdata)>2 };
-        end
-        ydata(isnan(ydata)) = max(ydata); 
-        maxis  = get(Faxes,'ylim'); 
-        % print minimum number of iterations
-        if iter>9 && AUCprint(3)
-          hold(Faxes,'on'); AUCprint(3) = 0; 
-          plot(Faxes,[xdata(end),xdata(end)],[maxis(1),ydata(end)],'Color',[0.9 0.9 0.9]); 
-          hold(Faxes,'off');
-        end
-        % print the normal SPM stop criteria as orientation 
-        if iter>9 && ~((ll-ooll)>2*(1e-4)*nm)  && AUCprint(2)
-          hold(Faxes,'on'); AUCprint(2) = 0; 
-          plot(Faxes,[xdata(end),xdata(end)],[maxis(1),ydata(end)],'Color',[0.7 0.7 0.7]); 
-          hold(Faxes,'off');
-        end
-        % print the adapted CAT stop criteria as orientation 
-        if iter>10 && ~((ll-ooll)>2*tol1*nm)  && AUCprint(1)
-          hold(Faxes,'on'); AUCprint(1) = 0; 
-          plot(Faxes,[xdata(end),xdata(end)],[maxis(1),ydata(end)],'Color',[0.5 1 0.5]); 
-          hold(Faxes,'off');
-        end
-        % print the final progress of AUCH
-        if iter>10 && ~((ll-ooll)>2*tol1*nm) 
-          hold(Faxes,'on');
-          plot(Faxes,[xdata(end),xdata(end)],[maxis(1),ydata(end)],'Color',[1 1 1] - [0 1 1]*min(1,max(0,AUC-0.75))*4 ); 
-          hold(Faxes,'off');
-        end
-      end
+    if newtol>=0 % CAT legacy stopping criteria (RD202202)
+        [fin,ll,llpc,AUC,AUCO] = stopCAT(ll,ooll,lllog,iter,tol1,nm,newtol,AUCO);
+        if fin, break; end
+    elseif iter>=10 && ~((ll-ooll)>2*tol1*nm)
+        % Finished
+        break
     end
-    
-    % command line output for experts
-    if cat_get_defaults('extopts.expertgui') >= outputGUIlevel
-      if iter==1 % display also intial values in the first loop
-        fprintf('\n    Iteration %2d - ll: %8.6f,  llc: %8.6f,  llpc: %8.6f,  AUC: %6.4f ', iter-1, lllog(1)/nm, lllog(end)/nm - lllog(1)/nm, inf, 0);  
-      end
-      fprintf('\n    Iteration %2d - ll: %8.6f,  llc: %8.6f,  llpc: %8.6f,  AUC: %6.4f ', iter, ll/nm, lllog(end)/nm - lllog(1)/nm, llpc, AUC);  
-    end  
-    
-    % final outer iteration stop criterias
-    if newtol==-1 % old SPM 
-        if iter>9 && ~((ll-ooll)>2*tol1*nm) 
-            % Finished
-            break
-        end
-    elseif newtol==0 % old but adapted criteria with additiona iterations
-        if iter>19 && ~((ll-ooll)>2*tol1*nm) % RD202012: increased to minimum iteration - default was iter>9
-            % Finished
-            break
-        end
-    else % new criteria with less minimum iterations but further tests
-        if isnan(ll) % RD20261110: stop with the best value (llpc is NaN and the test below never succeeds)
-            ll = max(lllog);
-            break
-        end
-        % check if there are no big changes within the last 25% of all iterations
-        dnlllog = nlllog( numel(lllog) ) - nlllog( numel(lllog) - round(numel(lllog)/6) ); 
-        if iter>9 && ... minimum number of iterations of the outer loop (defaults: SPM=9, CAT=19) .. no longer needed but it is ok to keep it
-          any(llpc < 1.01) && ... % avoid stops when we made some minimum progress 
-          ~((ll-ooll)>2*tol1*nm) && ... stopping criteria based by changes to last outer iteration
-           ( ~exist('AUCO','var') || AUC > AUCO ) && ... no stronger changes in the last steps - necessary?
-          ( ( AUC > max( 0.75 , min( 0.96 , 0.74 - 0.01 * log10(tol1) )) &&  dnlllog < 2*(16 ./ -log10(tol1)) / 100 ) ||  ...  
-          ... % only small changes over the last major iterations (increase iterations)
-            ( dnlllog < min(0.1,16 ./ -log10(tol1)) / 100 ) || any(llpc < 1e-4) ) % avoid useless interations
-            % Finished
-            if isnan(ll), ll = max(lllog); end % best value without NaN
-            break
-        end
-    end
-    AUCO = AUC;
 end
 spm_plot_convergence('Clear');
 
@@ -1296,118 +996,28 @@ results.lkp    = lkp;
 results.MT     = MT;
 results.Twarp  = Twarp;
 results.Tbias  = {chan(:).T};
-% RD20261118: GM class weight correction (see obj.wpcorr), applied once after
-% the estimation (only the final labelling in the write step uses it; inside
-% the EM loop the raised GM weight fed back into the moments and diverged)
-if wpcorr>0 && N==1
-    results.wpraw = wp;
-    wp = corrWeights(wp,mg,mn,vr,lkp,addnoise,wpcorr,wpcorr_par);
-end
 results.wp     = wp;
 if use_mog
-    results.mg = mg;
-    results.mn = mn;
-    results.vr = vr;
+    results.mg     = mg;
+    results.mn     = mn;
+    results.vr     = vr;
 else
     for n=1:N
         results.intensity(n).lik       = chan(n).lik;
         results.intensity(n).interscal = chan(n).interscal;
     end
 end
-% RD: further output parameter for later analysis
-results.ll     = ll / nm; % normalize it 
-results.llpc   = llpc; 
-results.lllog  = lllog ./ nm; 
-results.AUC    = AUC; 
-results.refined = refined; % RD20261109
-results.bgprior = bgprior; % RD20261108
-if ~exist('ntype','var'), ntype = {noisetype}; end
-results.noise   = struct('level',addnoise,'ref',noiseref,'type',{ntype}); % RD20261113, RD20261119 type (per channel)
-results.sk      = sk;                % RD20261119: sampling step (voxel) of Twarp (multi-resolution)
+results.ll      = ll;
+if CAT==1, results.ll = ll/nm; end % CAT legacy: per voxel
+results.lllog   = lllog/nm;
+if exist('AUC','var'), results.llpc = llpc; results.AUC = AUC; end
+results.CAT     = CAT;
+results.noise   = struct('level',addnoise,'ref',noiseref,'type',{ntype});
+results.sk      = sk; % sampling step (voxel) of Twarp (multi-resolution)
 return;
-%=======================================================================
-function vr = regVariance(vr,mom0,lkp,varreg)
-% RD20261103: Robust limits of the Gaussian variances (single channel, see
-% obj.varreg) without the background class, with the log(SD) statistics
-% weighted by the moments of the Gaussians.
-if ~strcmp(varreg.mode,'robust')
-    error('cat_spm_preproc8:varreg','Unknown variance regularisation "%s".',varreg.mode);
-end
-v    = reshape(vr,1,[]);
-w    = reshape(mom0,1,[]);
-k    = lkp < max(lkp);
-ls   = 0.5*log(v(k));
-wk   = w(k) / sum(w(k));
-mls  = sum(wk.*ls);
-sls  = sqrt(sum(wk.*(ls - mls).^2));
-lo   = mls - varreg.par(1)*sls;   if isinf(varreg.par(1)),   lo = -Inf; end
-hi   = mls + varreg.par(end)*sls; if isinf(varreg.par(end)), hi =  Inf; end
-v(k) = exp(2*min(max(ls, lo), hi));
-vr   = reshape(v,size(vr));
-%=======================================================================
+%==========================================================================
 
-%=======================================================================
-function vr = minVariance(vr,vrmin)
-% RD20261107: Minimum variance of each channel of all Gaussians (see
-% obj.varmin). Only the diagonal is increased, so vr stays positive definite.
-for k=1:size(vr,3)
-    vr(:,:,k) = vr(:,:,k) + diag(max(vrmin - diag(vr(:,:,k)),0));
-end
-%=======================================================================
-
-%=======================================================================
-function [mg,mn,vr,lkp] = reduceGaussians(mg,mn,vr,mom0,lkp,par)
-% RD20261104: Reduce each class (without the background) with more than
-% one Gaussian by one Gaussian if the class is not wider than a typical
-% Gaussian (see obj.redgaus). The two closest Gaussians of the class are
-% merged by moment matching. The SD of N channels is det(vr)^(1/2N).
-N   = size(mn,1);
-Kb  = max(lkp);
-lsd = @(C) log(max(det(C),eps)) / (2*N);
-k   = find(lkp < Kb);
-ls  = arrayfun(@(i) lsd(vr(:,:,i)),k);
-w   = reshape(mom0(k),1,[]) / sum(mom0(k));
-mls = sum(w.*ls);
-sls = sqrt(sum(w.*(ls - mls).^2));
-del = [];
-for k1 = 1:Kb-1
-    kk = find(lkp==k1);
-    if numel(kk) < 2, continue; end
-    % class mean and covariance (mg is the mixing within the class)
-    a  = mg(kk) / sum(mg(kk));
-    m  = mn(:,kk) * a(:);
-    C  = zeros(N);
-    for i = 1:numel(kk)
-        C = C + a(i) * (vr(:,:,kk(i)) + (mn(:,kk(i)) - m) * (mn(:,kk(i)) - m)');
-    end
-    if lsd(C) > mls + par*sls, continue; end
-    % merge the two closest Gaussians (Mahalanobis distance of the means)
-    dmin = Inf;
-    for i = 1:numel(kk)-1
-        for j = i+1:numel(kk)
-            dm = mn(:,kk(i)) - mn(:,kk(j));
-            d  = dm' / ((vr(:,:,kk(i)) + vr(:,:,kk(j)))/2) * dm;
-            if d < dmin, dmin = d; ij = kk([i j]); end
-        end
-    end
-    g  = mg(ij) / sum(mg(ij));
-    m  = mn(:,ij) * g(:);
-    C  = zeros(N);
-    for i = 1:2
-        C = C + g(i) * (vr(:,:,ij(i)) + (mn(:,ij(i)) - m) * (mn(:,ij(i)) - m)');
-    end
-    mg(ij(1))      = sum(mg(ij));
-    mn(:,ij(1))    = m;
-    vr(:,:,ij(1))  = C;
-    del            = [del ij(2)]; %#ok<AGROW>
-end
-mg(del)       = [];
-mn(:,del)     = [];
-vr(:,:,del)   = [];
-lkp(del)      = [];
-%=======================================================================
-
-%=======================================================================
+%==========================================================================
 function t = transf(B1,B2,B3,T)
 if ~isempty(T)
     d2 = [size(T) 1];
@@ -1417,9 +1027,9 @@ else
     t  = zeros(size(B1,1),size(B2,1));
 end
 return;
-%=======================================================================
+%==========================================================================
 
-%=======================================================================
+%==========================================================================
 function [x1,y1,z1] = defs(Twarp,z,x0,y0,z0,M,msk)
 x1a = x0    + double(Twarp(:,:,z,1));
 y1a = y0    + double(Twarp(:,:,z,2));
@@ -1433,9 +1043,9 @@ x1  = M(1,1)*x1a + M(1,2)*y1a + M(1,3)*z1a + M(1,4);
 y1  = M(2,1)*x1a + M(2,2)*y1a + M(2,3)*z1a + M(2,4);
 z1  = M(3,1)*x1a + M(3,2)*y1a + M(3,3)*z1a + M(3,4);
 return;
-%=======================================================================
+%==========================================================================
 
-%=======================================================================
+%==========================================================================
 function L = log_likelihoods(f,bf,mg,mn,vr)
 K  = numel(mg);
 N  = numel(f);
@@ -1450,9 +1060,9 @@ for k=1:K
     d      = bsxfun(@minus,cr,mn(:,k)')/C;
     L(:,k) = log(mg(k)) - (N/2)*log(2*pi) - sum(log(diag(C))) - 0.5*sum(d.*d,2);
 end
-%=======================================================================
+%==========================================================================
 
-%=======================================================================
+%==========================================================================
 function L = log_likelihoods_nonpar(f,bf,chan)
 K  = size(chan(1).lik,1);
 Kb = size(chan(1).lik,2);
@@ -1466,24 +1076,24 @@ for n=1:N
         L(:,k1) = L(:,k1)+loglik(tmp,k1);
     end
 end
-%=======================================================================
+%==========================================================================
 
-%=======================================================================
+%==========================================================================
 function B = log_spatial_priors(B,wp)
 B   = bsxfun(@times,B,wp);
 B   = log(bsxfun(@times,B,1./sum(B,2)));
-%=======================================================================
+%==========================================================================
 
-%=======================================================================
+%==========================================================================
 function [Q,ll] = safe_softmax(Q)
 maxQ = max(Q,[],2);
 Q    = exp(bsxfun(@minus,Q,maxQ));
 sQ   = sum(Q,2);
 ll   = sum(log(sQ)+maxQ);
 Q    = bsxfun(@rdivide,Q,sQ);
-%=======================================================================
+%==========================================================================
 
-%=======================================================================
+%==========================================================================
 function [Q,ll] = latent(f,bf,mg,mn,vr,B,lkp,wp)
 B   = log_spatial_priors(B,wp);
 Q   = log_likelihoods(f,bf,mg,mn,vr);
@@ -1494,17 +1104,17 @@ for k1=1:Kb
     end
 end
 [Q,ll] = safe_softmax(Q);
-%=======================================================================
+%==========================================================================
 
-%=======================================================================
+%==========================================================================
 function [Q,ll] = latent_nonpar(f,bf,chan,B,wp)
 B      = log_spatial_priors(B,wp);
 Q      = log_likelihoods_nonpar(f,bf,chan);
 Q      = Q + B;
 [Q,ll] = safe_softmax(Q);
-%=======================================================================
+%==========================================================================
 
-%=======================================================================
+%==========================================================================
 function count = my_fprintf(varargin)
 verbose = false;
 if verbose
@@ -1512,30 +1122,11 @@ if verbose
 else
     count = 0;
 end
-%=======================================================================
+%==========================================================================
 
-%=======================================================================
+%==========================================================================
 
-
-
-%=======================================================================
-function wp = corrWeights(wp,mg,mn,vr,lkp,addnoise,wpcorr,par)
-% RD20261118: GM class weight correction (obj.wpcorr): the ratio wp(GM)/wp(WM)
-% is raised by wpcorr*par(1)*min(par(3),max(0,sdWM - par(2))), sdWM = SD/mean
-% of the WM mixture (class 2) without the added noise floor (single channel)
-    i   = find(lkp==2);
-    w   = mg(i)/sum(mg(i)); mu = mn(1,i); v = squeeze(vr(1,1,i));
-    m   = sum(w(:).*mu(:));
-    sd  = sqrt(max(0,sum(w(:).*(v(:) + mu(:).^2)) - m^2)) / m;
-    sd  = sqrt(max(0,sd^2 - addnoise^2));
-    ex  = min(par(3),max(0,sd - par(2)));
-    if ex>0
-        wp(1) = wp(1) * exp(wpcorr*par(1)*ex);
-        wp    = wp/sum(wp);
-    end
-%=======================================================================
-
-%=======================================================================
+%==========================================================================
 function T = resampleTwarp(T,sko,x0,y0,z0,d0)
 % RD20261119: displacement field (image voxel units) of the sampling grid
 % with the step sko to the grid x0,y0,z0 (multi-resolution estimation)
@@ -1548,4 +1139,35 @@ function T = resampleTwarp(T,sko,x0,y0,z0,d0)
         Tn(:,:,:,c) = single(F(xi,yi,zi));
     end
     T = Tn;
-%=======================================================================
+%==========================================================================
+
+%==========================================================================
+function [fin,ll,llpc,AUC,AUCO] = stopCAT(ll,ooll,lllog,iter,tol1,nm,newtol,AUCO)
+% RD202202: CAT legacy stopping criteria of the outer loop (obj.newtol 0-2)
+% with something like the AUC of the normalised ll-log, to assure that no
+% larger changes appear in the last iterations, i.e. that the process is
+% stable (llpc = relative change between the outer loops)
+nlllog = (lllog - min(lllog)) / (max(lllog) - min(lllog));
+llpc   = ((ll   - min(lllog)) / (max(lllog) - min(lllog) )) ./ ...
+         ((ooll - min(lllog)) / (max(lllog) - min(lllog) ));
+AUC    = sum(nlllog) / numel(nlllog);
+AUC(isnan(AUC)) = 1;
+if cat_get_defaults('extopts.expertgui') >= 2 % command line output for experts
+    if iter==1
+        fprintf('\n    Iteration %2d - ll: %8.6f,  llc: %8.6f,  llpc: %8.6f,  AUC: %6.4f ', iter-1, lllog(1)/nm, lllog(end)/nm - lllog(1)/nm, inf, 0);
+    end
+    fprintf('\n    Iteration %2d - ll: %8.6f,  llc: %8.6f,  llpc: %8.6f,  AUC: %6.4f ', iter, ll/nm, lllog(end)/nm - lllog(1)/nm, llpc, AUC);
+end
+if newtol==0 % SPM criteria with more minimum iterations (RD202012, SPM iter>9)
+    fin = iter>19 && ~((ll-ooll)>2*tol1*nm);
+elseif isnan(ll) % RD20261110: stop with the best value
+    ll  = max(lllog);
+    fin = true;
+else % no big changes within the last iterations
+    dnlllog = nlllog( numel(lllog) ) - nlllog( numel(lllog) - round(numel(lllog)/6) );
+    fin = iter>9 && any(llpc < 1.01) && ~((ll-ooll)>2*tol1*nm) && (isempty(AUCO) || AUC > AUCO) && ...
+        ( ( AUC > max( 0.75 , min( 0.96 , 0.74 - 0.01 * log10(tol1) )) && dnlllog < 2*(16 ./ -log10(tol1)) / 100 ) || ...
+          ( dnlllog < min(0.1,16 ./ -log10(tol1)) / 100 ) || any(llpc < 1e-4) );
+end
+AUCO = AUC;
+%==========================================================================

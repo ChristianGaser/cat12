@@ -883,27 +883,27 @@ function segment = cat_spm_segment(expert)
     'processes small packages from a queue until all scans are processed (cat_parallelize2). ']
     };
 
-  refined             = cfg_menu;
-  refined.tag         = 'refined';
-  refined.name        = 'Refined preprocessing';
-  refined.labels      = {'Original SPM'; 'CAT'; 'Refined CAT'};
-  refined.values      = {0 1 2};
-  refined.val         = {2};
-  refined.help        = {
-   ['Original SPM uses the SPM parameters, CAT the adapted parameters of the CAT preprocessing (e.g. more ' ...
-    'iterations and a more robust affine registration), and Refined CAT further limits the variance of ' ...
-    'the Gaussians and models the background outside the TPM. ']
+  catlevel            = cfg_menu;
+  catlevel.tag        = 'CAT';
+  catlevel.name       = 'Processing level';
+  catlevel.labels     = {'SPM'; 'CAT legacy'; 'CAT-SPM'};
+  catlevel.values     = {0 1 2};
+  catlevel.val        = {2};
+  catlevel.help       = {
+   ['SPM runs the original SPM unified segmentation, CAT legacy the adapted estimation of the ' ...
+    'CAT preprocessing (more iterations, other stopping criteria), and CAT-SPM the SPM estimation with a ' ...
+    'minimum noise level and the CAT-SPM write step (e.g. partial volume model, brain-specific cleanup). ']
     };
 
   denoise             = cfg_menu;
   denoise.tag         = 'denoise';
   denoise.name        = 'Denoising';
-  denoise.labels      = {'No'; 'Yes'};
-  denoise.values      = {0 1};
-  denoise.val         = {0};
+  denoise.labels      = {'No'; 'SANLM'; 'ORNLM'};
+  denoise.values      = {0 1 2};
+  denoise.val         = {2};
   denoise.help        = {
-   ['SANLM denoising of the input images before the segmentation. The denoised image is stored temporarily ' ...
-    'as m*.nii and replaced by the bias corrected image (or deleted). ']
+   ['Denoising of the input images before the segmentation (SANLM or ORNLM as in the CAT preprocessing). ' ...
+    'The denoised image is stored temporarily as m*.nii and replaced by the bias corrected image (or deleted). ']
     };
 
   noise               = cfg_entry;
@@ -911,88 +911,82 @@ function segment = cat_spm_segment(expert)
   noise.name          = 'Minimum noise';
   noise.strtype       = 'r';
   noise.num           = [1 1];
-  noise.val           = {0};
+  noise.val           = {NaN};
+  noise.hidden        = expert<1;
   noise.help          = {
-   ['Gaussian noise added to the data of the estimation (relative to the WM intensity, e.g. 0.01 = 1%) to ' ...
+   ['Noise added to the data of the estimation (relative to the WM intensity, e.g. 0.04 = 4%) to ' ...
     'avoid too narrow Gaussians in images with low noise (e.g. after denoising). The output is based on ' ...
-    'the original image. ']
-    };
-
-  wpcorr              = cfg_entry;
-  wpcorr.tag          = 'wpcorr';
-  wpcorr.name         = 'GM weight correction';
-  wpcorr.strtype      = 'r';
-  wpcorr.num          = [1 1];
-  wpcorr.val          = {0};
-  wpcorr.help         = {
-   ['Correction of the GM class weight in disturbed images (motion, noise), where SPM shifts GM to the ' ...
-    'neighbouring classes and underestimates GM. The correction depends on the spread of the WM class of the ' ...
-    'image (rule from MR-ART). 0 = off, 1 = rule strength. ']
+    'the original image. NaN uses the default of the processing level (CAT-SPM 0.04, otherwise 0). ']
     };
 
   % RD20261127: partial volume model of all classes in the write step (cat_spm_preproc_write8)
-  pvmdo               = cfg_menu;
-  pvmdo.tag           = 'do';
-  pvmdo.name          = 'Use PVM';
-  pvmdo.labels        = {'No'; 'Yes'};
-  pvmdo.values        = {0 1};
-  pvmdo.val           = {0};
-  pvmdo.help          = {
-   ['Partial volume model (PVM) of all tissue classes with one mixed class between neighbouring ' ...
-    'classes, instead of the SPM MRF. The MRF strength is given by the MRF parameter. ']
-    };
-
-  pvmc0               = cfg_menu;
-  pvmc0.tag           = 'c0';
-  pvmc0.name          = 'Brain label map';
-  pvmc0.labels        = {'No'; 'Yes'};
-  pvmc0.values        = {0 1};
-  pvmc0.val           = {0};
-  pvmc0.help          = {
-   'Write the brain label map c0*.nii with CSF = 1, GM = 2, and WM = 3 (also without PVM). '
-    };
-
-  pvm                 = cfg_branch;
+  pvm                 = cfg_menu;
   pvm.tag             = 'pvm';
   pvm.name            = 'Partial volume model';
-  pvm.val             = {pvmdo pvmc0};
+  pvm.labels          = {'No'; 'Yes'};
+  pvm.values          = {0 1};
+  pvm.val             = {0};
   pvm.help            = {
-   'Partial volume model of the SPM tissue classes in the write step. '
+   ['Partial volume model (PVM) of all tissue classes with one mixed class between neighbouring ' ...
+    'classes, instead of the SPM MRF (CAT-SPM). The MRF strength is given by the MRF parameter. ']
     };
 
-  intnorm             = cfg_menu;
-  intnorm.tag         = 'intnorm';
-  intnorm.name        = 'Intensity normalization';
-  intnorm.labels      = {'No'; 'Yes'};
-  intnorm.values      = {0 1};
-  intnorm.val         = {0};
-  intnorm.help        = {
-   ['Write an intensity normalized version of the bias corrected image (nm*.nii), with the background at 0 ' ...
-    'and the brain tissues at 1/3, 2/3, and 1 (e.g. CSF, GM, and WM in T1w). ']
+  c0                  = cfg_menu;
+  c0.tag              = 'c0';
+  c0.name             = 'Brain label map';
+  c0.labels           = {'No'; 'Yes'};
+  c0.values           = {0 1};
+  c0.val              = {0};
+  c0.help             = {
+   'Write the brain label map c0*.nii with CSF = 1, GM = 2, and WM = 3. '
     };
 
   segment.val         = segment.val();
   segment.prog        = @cat_spm_preproc_run;
   segment.val{3}.val{end+1} = pmethod;
   segment.val{3}.val{end+1} = nproc;
-  segment.val{3}.val{end+1} = refined;
+  segment.val{3}.val{end+1} = catlevel;
   segment.val{3}.val{end+1} = denoise;
   segment.val{3}.val{end+1} = noise;
-  segment.val{3}.val{end+1} = wpcorr;
-  segment.val{3}.val{end+1} = intnorm;
   segment.val{3}.val{end+1} = pvm;
-  % RD20261127: MRF strength as expert option, default auto (Inf): noise
-  % adaptive weight (cat_spm_preproc_write8) with and without PVM (no MRF in
-  % clean/denoised data, which removes fine structures)
+  segment.val{3}.val{end+1} = c0;
   for vi = 1:numel(segment.val{3}.val)
-    if strcmp(segment.val{3}.val{vi}.tag,'mrf')
-      segment.val{3}.val{vi}.val    = {Inf};
-      segment.val{3}.val{vi}.hidden = expert<1;
-      segment.val{3}.val{vi}.help   = [segment.val{3}.val{vi}.help(:)', {''}, ...
-        {'CAT: Inf (default) = auto, i.e. a noise adaptive MRF strength between 0 (clean or denoised data, where the MRF removes fine structures) and 1 (noisy data). '}];
+    switch segment.val{3}.val{vi}.tag
+      case 'mrf'
+        % RD20261127: MRF strength as expert option, default auto (Inf): noise
+        % adaptive weight (cat_spm_preproc_write8) with and without PVM (no MRF in
+        % clean/denoised data, which removes fine structures)
+        segment.val{3}.val{vi}.val    = {Inf};
+        segment.val{3}.val{vi}.hidden = expert<1;
+        segment.val{3}.val{vi}.help   = [segment.val{3}.val{vi}.help(:)', {''}, ...
+          {'CAT: Inf (default) = auto, i.e. a noise adaptive MRF strength between 0 (clean or denoised data, where the MRF removes fine structures) and 1 (noisy data). '}];
+      case 'cleanup'
+        % RD20261204: brain-specific cleanup (CAT-SPM) as 4th option
+        segment.val{3}.val{vi}.labels = [segment.val{3}.val{vi}.labels(:)', {'Light + brain-specific clean'}];
+        segment.val{3}.val{vi}.values = [segment.val{3}.val{vi}.values(:)', {3}];
+        segment.val{3}.val{vi}.val    = {3};
+        segment.val{3}.val{vi}.help   = [segment.val{3}.val{vi}.help(:)', {''}, ...
+          {'CAT: The light cleanup followed by a brain-specific cleanup that removes meninges and skull and fills CSF in the brain that was labelled as bone (CAT-SPM, otherwise light clean). '}];
     end
   end
-  segment.name = 'SPM Segment2';
+  % RD20261204: intensity normalized bias corrected image (native and warped,
+  % e.g. to evaluate the registration) as further options of the channel output
+  for ci = {'val','values'}
+    for vi = 1:numel(segment.val{1}.(ci{1}){1}.val)
+      if strcmp(segment.val{1}.(ci{1}){1}.val{vi}.tag,'write')
+        w = segment.val{1}.(ci{1}){1}.val{vi};
+        w.labels = [w.labels(:)', {'Save INU corrected + normalized', 'Save INU corrected + normalized + warped normalized', ...
+          'Save normalized + warped normalized'}];
+        w.values = [w.values(:)', {[0 1 1 0], [0 1 1 1], [0 0 1 1]}];
+        w.help   = [w.help(:)', {''}, ...
+          {['CAT: The intensity normalized INU corrected image nm*.nii has the background at 0 and the brain tissues ' ...
+            'at 1/3, 2/3, and 1 (ordered by intensity, e.g. CSF, GM, and WM in T1w). The warped version wnm*.nii ' ...
+            'uses the bounding box and voxel size of the warped tissues (e.g. to evaluate the registration). ']}];
+        segment.val{1}.(ci{1}){1}.val{vi} = w;
+      end
+    end
+  end
+  segment.name = 'CAT SPM Segment';
 return
 %_______________________________________________________________________
 function file_move = conf_io_file_move

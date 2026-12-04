@@ -1,8 +1,8 @@
 function varargout = cat_io_dcm2bids_pp_anat(action,varargin)
 %cat_io_dcm2bids_pp_anat. Anatomical and shared processing of cat_io_dcm2bids.
 %  Anonymization by defacing (anonymize), basic preprocessing of anatomical
-%  scans by the CAT-SPM-PVM segmentation (segmentanat: ORNLM denoising and
-%  cat_spm_preproc_run with the partial volume model, see CATsegment; with the tissue volumes of
+%  scans by the CAT-SPM-PVM segmentation (segmentanat: cat_spm_preproc_run
+%  with ORNLM denoising and the partial volume model, see CATsegment; with the tissue volumes of
 %  the brain and of the regions of the lotter2025 atlas of CAT, and the
 %  label maps of its GM regions and of the hcp1065 tracts in the WM, see
 %  regionalVolumes and atlasTable), the affine registration of
@@ -353,6 +353,8 @@ function [Pm,Pc0,Pwc1,Pseg] = segmentanat(Pin,datatype,opts)
     % outputs have no prefix (former versions: 'sanlm_' for opts.denoise)
     prefn = '';
     segm  = 'CAT-SPM-PVM';   % segmentation method (older results are processed again)
+    segv  = 20261204;        % version of the segmentation (RD20261204: CAT-SPM defaults of cat_spm_preproc_run, i.e. ORNLM
+                             % inside, class-weighted affine, estimation within the TPM box; older results are processed again)
 
     % label maps of former versions (l0 and wl0 of all classes, normalized
     % label map wc0, and the neuromorphometrics atlas), which are not
@@ -386,7 +388,7 @@ function [Pm,Pc0,Pwc1,Pseg] = segmentanat(Pin,datatype,opts)
     if ~run
       J   = cat_io_json(Pseg);
       run = ~isfield(J,'method') || ~isfield(J.method,'segment') || ~strcmp(J.method.segment,segm) || ...
-            ~isfield(J.method,'samp') || ~isequal(J.method.samp(:)',samp);
+            ~isfield(J.method,'version') || ~isequal(J.method.version,segv) || ~isfield(J.method,'samp') || ~isequal(J.method.samp(:)',samp);
       % regional volumes and atlas label maps of segmentations of older
       % versions (also of another atlas, e.g. neuromorphometrics before
       % 2026-11, or of the GM regions without the nearest region)
@@ -466,7 +468,7 @@ function [Pm,Pc0,Pwc1,Pseg] = segmentanat(Pin,datatype,opts)
       spmus.qc.NCR    = min( shiftdim(seg8.vr(seg8.lkp(:)<4).^.5) ) ./ ...
                         mean( [ abs(spmus.iGM-spmus.iWM) abs(spmus.iGM-spmus.iCSF) ...
                                 abs(spmus.iWM-spmus.iCSF)] * 2 * 3);
-      % image quality measures of cat_spm_preproc_run (job.warp.iqm, linear
+      % image quality measures of cat_spm_preproc_run (CAT-SPM, linear
       % relative to the minimum tissue contrast) and the noise of the input
       % (NSR of the ORNLM filter)
       if isfield(seg8,'IQM'), spmus.qc.IQM = seg8.IQM; end
@@ -478,7 +480,7 @@ function [Pm,Pc0,Pwc1,Pseg] = segmentanat(Pin,datatype,opts)
       Pyu = regexprep(Py,'\.gz$',''); if ~exist(Pyu,'file'), Pyu = Py; end
       [spmus.regional,atlas,Yl,Yt] = regionalVolumes(Y,V(1),Pyu);
       writeLabelMap(Yl,V(1),Plu,'lotter2025_aparc'); writeLabelMap(Yt,V(1),Ptu,'hcp1065'); clear Yl Yt
-      spmus.method    = struct('segment',segm,'samp',samp,'duration',round(toc(stime)),'atlas',atlas);
+      spmus.method    = struct('segment',segm,'version',segv,'samp',samp,'duration',round(toc(stime)),'atlas',atlas);
       spmus.software  = cat_io_dcm2bids_helper('software');
       cat_io_json(Pseg,spmus);
 
@@ -782,52 +784,34 @@ end
 % =========================================================================
 function ornlm = CATsegment(Pfile,opts,samp)
 %CATsegment. CAT-SPM-PVM segmentation of an anatomical scan (RD20261129):
-%  ORNLM denoising (cat_vol_ornlm, temporary file ornlm_*) and the SPM
-%  unified segmentation of CAT (cat_spm_preproc_run) with the settings of
-%  the areadenoising evaluation (method CAT-SPM-PVM: ngaus [1 2 2 4 5 7],
-%  minimum Rician noise 0.03, coarse-to-fine sampling samp, original SPM
-%  estimation (refined 0), image quality measures) and the partial volume
-%  model of all classes in the write step (job.warp.pvm, noise-adaptive
-%  MRF), which also writes the label map c0 (CSF 1, GM 2, WM 3, PV
-%  fractions).  The registration keeps the parameters of the former SPM
-%  segmentation (affreg 'subj', as the scans are already in MNI space, and
-%  the lower warping regularization).  The outputs of the temporary file
-%  are renamed to the input (c0-c3, m, y_, wc1, mwc1, _seg8.mat, pvm_).
+%  the CAT-SPM segmentation of CAT (cat_spm_preproc_run CAT 2 with its
+%  defaults, i.e. ORNLM denoising, noise floor, class-weighted affine
+%  registration and estimation within the TPM box, image quality measures,
+%  noise-adaptive MRF and brain-specific cleanup, RD20261204) with
+%  ngaus [1 2 2 4 5 7], coarse-to-fine sampling samp, and the partial volume
+%  model of all classes in the write step (job.warp.pvm) and the label map c0
+%  (CSF 1, GM 2, WM 3, PV fractions).  The registration keeps the parameters
+%  of the former SPM segmentation (affreg 'subj', as the scans are already in
+%  MNI space, and the lower warping regularization).  Outputs c0-c3, m, y_,
+%  wc1, mwc1, _seg8.mat, pvm_.
 %  ornlm .. info of the ORNLM filter (noise = NSR, Tth, h, time)
 
   Pfile = char(cat_io_dcm2bids_helper('prepNii',Pfile,opts,0));
-  [pth,nam,ext] = spm_fileparts(Pfile);
+  [pth,nam] = spm_fileparts(Pfile);
 
-  % ORNLM denoising of a temporary copy (the segmentation outputs get its name)
-  [Po,ornlm] = cat_vol_ornlm(Pfile,struct('prefix','ornlm_','verb',0));
-  Po = char(Po);
-
-  % segmentation (6 TPM classes: GM, WM, CSF native; GM warped (un)modulated)
+  %% segmentation (6 TPM classes: GM, WM, CSF native; GM warped (un)modulated)
   Ptpm = fullfile(spm('dir'),'tpm','TPM.nii'); ngaus = [1 2 2 4 5 7];
-  job.channel = struct('vols',{{Po}},'biasreg',0.001,'biasfwhm',60,'write',[0 1]);
+  job.channel = struct('vols',{{Pfile}},'biasreg',0.001,'biasfwhm',60,'write',[0 1]);
   for ci = 1:numel(ngaus)
     job.tissue(ci) = struct('tpm',{{sprintf('%s,%d',Ptpm,ci)}},'ngaus',ngaus(ci),'native',[ci<=3 0],'warped',[ci==1 ci==1]);
   end
-  job.warp = struct('mrf',Inf,'cleanup',1,'reg',[0 0.0001 0.05 0.005 0.02],'affreg','subj','fwhm',0, ...
-    'samp',samp,'write',[0 1],'vox',1.5,'bb',NaN(2,3),'nproc',0,'refined',0,'denoise',0,'intnorm',0, ...
-    'noise',0.03,'noisetype','rician','iqm',1,'wpcorr',0,'pvm',struct('do',1,'c0',1));
-  try
-    cat_spm_preproc_run(job);
-  catch e
-    if exist(Po,'file'), delete(Po); end
-    rethrow(e);
-  end
-  delete(Po);
+  job.warp = struct('reg',[0 0.0001 0.05 0.005 0.02],'affreg','subj','fwhm',0, ...
+    'samp',samp,'write',[0 1],'vox',1.5,'bb',NaN(2,3),'nproc',0,'CAT',2,'pvm',1,'c0',1);
+  cat_spm_preproc_run(job);
 
-  % outputs of the temporary file -> names of the input
-  for pre = {'c0','c1','c2','c3','m','y_','wc1','mwc1'}
-    Ps = fullfile(pth,[pre{1} 'ornlm_' nam ext]);
-    if exist(Ps,'file'), movefile(Ps,fullfile(pth,[pre{1} nam ext])); end
-  end
-  for pf = {{'ornlm_',nam,'_seg8.mat'},{'pvm_ornlm_',nam,'.mat'}}
-    Ps = fullfile(pth,[pf{1}{1} pf{1}{2} pf{1}{3}]);
-    if exist(Ps,'file'), movefile(Ps,fullfile(pth,[regexprep(pf{1}{1},'ornlm_$','') pf{1}{2} pf{1}{3}])); end
-  end
+  ornlm = [];
+  seg8  = load(fullfile(pth,[nam '_seg8.mat']),'denoise');
+  if isfield(seg8,'denoise') && isfield(seg8.denoise,'info'), ornlm = seg8.denoise.info; end
 end
 % =========================================================================
 function S = writeSessionAffines(Pdbdirpath,Pdbnii,datatype,suffix,BIDSpathd,sub,ses,opts,BIDSfile,Pprot,R)

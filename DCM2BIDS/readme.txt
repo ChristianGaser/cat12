@@ -90,6 +90,29 @@ Scans that fit none of the protocols but are required for the evaluation
 the fallback protocols of protocols/nonconform (with "nonconform" in the
 acquisition label).
 
+BIDS output levels (Options > BIDS output, opts.output):
+  0 - overview (tables of the database, no BIDS output)
+  1 - only JSON (sidecars of all scans, images are not converted)
+  2 - fitting protocols (conform or semiconform protocol, PFR <= 4.5, and the
+      fallback protocols of protocols/nonconform)
+  3 - as 2 with the maps of the basic preprocessing (expert)
+  4 - all protocols (BIDS directory with "-nonconform", with protocolsubdirs
+      the scans without conform protocol in "mismatch")
+  5 - as 4 with the maps of the basic preprocessing (expert)
+Without export (2 and 4), the maps of the basic preprocessing (label map c0,
+bias-corrected image m, normalized GM mwc1, atlas maps, DTI maps, rs-fMRI
+mean and matrix, surfaces) stay in the internal database and are used for the
+renderings and report (derivatives index); the JSON results are always
+exported.
+
+Basic preprocessing (Options > Run basic preprocessing, opts.preprocessing):
+  1 - best scan: one segmentation per session (T1w, otherwise UNIT1, T2w, or
+      FLAIR, of several scans the one with the best quality rating) and, for
+      preprocessing levels >= 3, only the first DWI and BOLD scan of a protocol
+  2 - all scans: all anatomical, DWI, and BOLD scans (e.g. rescans and
+      test-retest data); the best anatomical scan stays the reference of the
+      session (registration, DTI and rs-fMRI)
+
 An optional icon.png of the protocol directory is the icon of the ratings of
 the report figure (otherwise the CAT icon, e.g. protocols/DZPG3T/icon.png).
 

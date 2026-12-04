@@ -1,6 +1,6 @@
 function [M,ll,h] = cat_spm_maff8(varargin)
 % Affine registration to MNI space using mutual information
-% FORMAT [M,ll,h] = cat_spm_maff8(P,samp,fwhm,tpm,M0,regtyp,maxit,hfwhm,cw)
+% FORMAT [M,ll,h] = cat_spm_maff8(P,samp,fwhm,tpm,M0,regtyp,maxit,cw)
 % P       - filename or structure handle of image
 % samp    - distance between sample points (mm).  Small values are
 %           better, but things run more slowly.
@@ -17,10 +17,6 @@ function [M,ll,h] = cat_spm_maff8(varargin)
 %           'subj'    - inter-subject registration
 %           'none'    - no regularisation
 % maxit   - maximum number of iterations (default 200)
-% hfwhm   - FWHM of the smoothing of the class histograms in % of the
-%           intensity range (256 bins), i.e. a minimum width of the
-%           intensity distributions of the classes (default 1.5625 = 4 bins
-%           as in spm_maff8)
 % cw      - class weights of the voxels (RD20261201, 'maffweight'):
 %           0 or [] - none (all voxels equal, as spm_maff8)
 %           1       - linear slope over the TPM classes, (n:-1:1)/sum(1:n)
@@ -34,11 +30,10 @@ function [M,ll,h] = cat_spm_maff8(varargin)
 %           The weights need a reasonable M0 and are ignored without one
 %           (weights of a wrong start position block the search).
 %__________________________________________________________________________
-% RD20261110: CAT version of spm_maff8 with an adjustable smoothing of the
-% class histograms (hfwhm). The fixed kernel of 4 bins of spm_maff8 gives
-% very narrow class histograms in images with low noise (e.g. after
-% denoising), comparable to the collapse of the Gaussians in spm_preproc8.
-% A wider kernel acts like added noise of the same width.
+% RD20261201: CAT version of spm_maff8 with class weights of the voxels (cw).
+% RD20261204: the adjustable smoothing of the class histograms (hfwhm, only
+% used by the removed log-scaled multi-start affine of cat_spm_preproc_run)
+% was removed, i.e. the fixed kernel of 4 bins of spm_maff8 again.
 
 % John Ashburner
 % Copyright (C) 2008-2022 Wellcome Centre for Human Neuroimaging
@@ -133,12 +128,11 @@ spm_progress_bar('Clear');
 %==========================================================================
 % function [M,h0] = affreg(buf,MG,x,ff,tpm,M,regtyp,maxit)
 %==========================================================================
-function [M,ll,h0] = affreg(buf,MG,x,ff,tpm,M,regtyp,maxit,hfwhm,cw)
+function [M,ll,h0] = affreg(buf,MG,x,ff,tpm,M,regtyp,maxit,cw)
 % Mutual Information Registration
 
 if nargin<8 || isempty(maxit), maxit=200; end
-if nargin<9 || isempty(hfwhm), hfwhm=4/2.56; end
-if nargin<10, cw = []; end
+if nargin<9, cw = []; end
 cw = classweights(cw,numel(tpm.dat)); % RD20261201
 
 x1 = x{1};
@@ -155,7 +149,7 @@ else
 end
 
 ll   = -Inf;
-krn  = spm_smoothkern(hfwhm*2.56,(-256:256)',0); % RD20261110: hfwhm in % of 256 bins
+krn  = spm_smoothkern(4,(-256:256)',0);
 if isempty(M), cw = []; end                      % RD20261201: no weights without starting estimate
 buf  = voxelweights(buf,x,tpm,P2M(sol),MG,cw);   % RD20261201: fixed voxel weights (all 1 without cw)
 
