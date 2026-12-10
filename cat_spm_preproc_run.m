@@ -50,9 +50,16 @@ function varargout = cat_spm_preproc_run(job,action)
 %  job.warp.c0        .. write the brain label map c0*.nii (CSF=1, GM=2, WM=3)
 %  job.warp.nproc     .. number of background processes (0 - this process)
 %  job.warp.pmethod   .. cat_parallelize (1) or cat_parallelize2 (2, default)
+%  job.popts          .. options of cat_parallelize2, e.g. workdir,
+%                        gunzipin, gzipout (default: none, see there)
 %  test options (no GUI):
 %  job.warp.maffweight .. class weights of the affine registration 
 %                        (cat_spm_maff8; CAT-SPM default 1, otherwise 0)
+%  job.warp.maffbias  .. temporary bias correction for the affine
+%                        registration: the fine steps are repeated on the
+%                        image corrected by the bias field of a quick
+%                        unified segmentation (samp 6); CAT-SPM default 1
+%                        (RD20261206), otherwise 0
 %  job.warp.bbox      .. estimation only within the TPM box plus a margin in
 %                        mm (cat_spm_preproc8; CAT-SPM default 0, otherwise
 %                        NaN = off)
@@ -94,6 +101,8 @@ switch lower(action)
         varargout{1} = vout_job(job);
     case 'inmem'
         [varargout{1:nargout}] = run_inmem(job);
+    case 'affine' % CAT: only the initial affine registration (e.g. cat_vol_savg, RD20261208)
+        varargout{1} = run_affine_only(job);
     otherwise
         error('Unknown argument ("%s").', action);
 end
@@ -311,12 +320,14 @@ if job.warp.CAT==2
     if ~isfield(job.warp,'mrf'),        job.warp.mrf        = Inf; end % noise adaptive MRF
     if ~isfield(job.warp,'denoise'),    job.warp.denoise    =  2;  end % ORNLM
     if ~isfield(job.warp,'maffweight'), job.warp.maffweight =  1;  end % class-weighted affine registration
+    if ~isfield(job.warp,'maffbias'),   job.warp.maffbias   =  1;  end % temporary bias correction of the affine (RD20261206)
     if ~isfield(job.warp,'bbox'),       job.warp.bbox       =  0;  end % estimation within the TPM box
 end
 if ~isfield(job.warp,'cleanup'), job.warp.cleanup =  0; end
 if ~isfield(job.warp,'mrf'),     job.warp.mrf     =  0; end
 if ~isfield(job.warp,'denoise'),    job.warp.denoise    =   0; end % CAT
 if ~isfield(job.warp,'maffweight'), job.warp.maffweight =   0; end
+if ~isfield(job.warp,'maffbias'),   job.warp.maffbias   =   0; end
 if ~isfield(job.warp,'bbox'),       job.warp.bbox       = NaN; end
 if ~isfield(job.warp,'noise'),      job.warp.noise      = NaN; end % default of the level (cat_spm_preproc8)
 if ~isfield(job.warp,'pvm'),        job.warp.pvm        =   0; end
@@ -400,14 +411,76 @@ if ~isempty(affreg)
             Affine  = Affine2;
         end
     end
-    if isempty(maffw) || isequal(maffw,0)
-    Affine = spm_maff8(im,samp,(fwhm+1)*16,tpm,Affine,affreg); % Closer to rigid
-    Affine = spm_maff8(im,samp, fwhm,      tpm,Affine,affreg);
-    else % CAT: class-weighted refinement (the initial search is unweighted)
-    Affine = cat_spm_maff8(im,samp,(fwhm+1)*16,tpm,Affine,affreg,[],maffw); % Closer to rigid
-    Affine = cat_spm_maff8(im,samp, fwhm,      tpm,Affine,affreg,[],maffw);
+    Affine = fine_affine(im,samp,fwhm,tpm,Affine,affreg,maffw);
+
+    % CAT: temporary bias correction (job.warp.maffbias, RD20261205): the
+    % bias field of the inhomogeneous image biases the intensity model of
+    % the registration, which caused small offsets (about 1 mm, 1 degree)
+    % between scans of the same subject (ONharmony scanner test)
+    if isfield(job.warp,'maffbias') && job.warp.maffbias
+        try
+            imc    = affine_biascorr(im,job,tpm,Affine);
+            Affine = fine_affine(imc,samp,fwhm,tpm,Affine,affreg,maffw);
+            delete(imc.fname); rmdir(fileparts(imc.fname));
+        catch e % e.g. "Matrix must be positive definite" in spm_preproc8 (RD20261207)
+            fprintf('  maffbias failed (%s) - affine without temporary bias correction\n',e.message);
+        end
     end
 end
+
+
+function Affine = run_affine_only(job)
+% CAT (RD20261208): affine registration (run_affine with the options of the
+% job, e.g. maffweight and maffbias of CAT-SPM) of the first channel of each
+% subject without segmentation; returns a cell of 4x4 matrices that map the
+% world space of the image to MNI space (e.g. for cat_vol_savg)
+tpm    = spm_load_priors8(strvcat(cat(1,job.tissue(:).tpm))); %#ok<DSTRVCT>
+job    = add_missing(job);
+Affine = cell(numel(job.channel(1).vols),1);
+warning('off','MATLAB:RandStream:ActivatingLegacyGenerators')
+for subj = 1:numel(job.channel(1).vols)
+    obj          = job2obj(job,tpm,subj);
+    Affine{subj} = run_affine(obj.image(1),job,tpm);
+end
+
+
+function Affine = fine_affine(im,samp,fwhm,tpm,Affine,affreg,maffw)
+% fine affine registration of run_affine (CAT: optional class weights)
+if isempty(maffw) || isequal(maffw,0)
+    Affine = spm_maff8(im,samp,(fwhm+1)*16,tpm,Affine,affreg); % Closer to rigid
+    Affine = spm_maff8(im,samp, fwhm,      tpm,Affine,affreg);
+else % CAT: class-weighted refinement (the initial search is unweighted)
+    Affine = cat_spm_maff8(im,samp,(fwhm+1)*16,tpm,Affine,affreg,[],maffw); % Closer to rigid
+    Affine = cat_spm_maff8(im,samp, fwhm,      tpm,Affine,affreg,[],maffw);
+end
+
+
+function imc = affine_biascorr(im,job,tpm,Affine)
+% CAT (RD20261205): image im corrected by the bias field of a quick unified
+% segmentation (spm_preproc8, samp 6, bias and warping settings of the job)
+% in a temporary file (float)
+ng = cat(1,job.tissue(:).ngaus);
+if all(isfinite(ng)), lkp = repelem(1:numel(ng),ng(:)'); else, lkp = 1:numel(job.tissue); end
+obj = struct('image',im,'fwhm',0,'biasreg',job.channel(1).biasreg,'biasfwhm',job.channel(1).biasfwhm, ...
+    'tpm',tpm,'lkp',lkp,'reg',job.warp.reg,'samp',max(6,job.warp.samp(end)),'Affine',Affine);
+res = spm_preproc8(obj);
+d   = im.dim;
+T   = res.Tbias{1};
+B1  = spm_dctmtx(d(1),size(T,1));
+B2  = spm_dctmtx(d(2),size(T,2));
+B3  = spm_dctmtx(d(3),size(T,3));
+Y   = single(spm_read_vols(im));
+for z=1:d(3)
+    t1 = reshape(reshape(T,size(T,1)*size(T,2),size(T,3))*B3(z,:)',size(T,1),size(T,2));
+    Y(:,:,z) = Y(:,:,z).*single(exp(B1*t1*B2'));
+end
+pth       = tempname; mkdir(pth);
+imc       = im;
+imc.fname = fullfile(pth,'maffbias.nii');
+imc.n     = [1 1];
+imc.dt    = [spm_type('float32') spm_platform('bigend')];
+imc.pinfo = [1;0;0];
+imc       = spm_write_vol(imc,Y);
 
 %==========================================================================
 % Image quality measures
