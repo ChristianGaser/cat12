@@ -92,7 +92,10 @@ function out = cat_surf_vx2surf(job)
    % split job and data into separate processes to save computation time
   if job.opts.nproc>0 && (~isfield(job,'process_index')) && numel(job.surf)>1 % no parallel processsing for just one file 
     job.nproc = job.opts.nproc;
-    if nargout==1
+    if isfield(job.opts,'pmethod') && job.opts.pmethod==2
+      % queue of cat_parallelize2 (with job.popts, e.g. workdir; RD20261210)
+      if nargout==1, out = cat_parallelize2(job,mfilename,'surf'); else, cat_parallelize2(job,mfilename,'surf'); end
+    elseif nargout==1
       out = cat_parallelize(job,mfilename,'surf');
     else
       out = cat_parallelize(job,mfilename,'surf');

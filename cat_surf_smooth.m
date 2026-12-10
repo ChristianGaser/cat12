@@ -48,13 +48,18 @@ function varargout = cat_surf_smooth(varargin)
   
   % split job and data into separate processes to save computation time
   if isfield(job,'nproc') && job.nproc>0 && (~isfield(job,'process_index'))
-    if nargout==1
-      varargout{1} = cat_parallelize(job,mfilename);
+    if isfield(job,'pmethod') && job.pmethod==2
+      pfunc = @cat_parallelize2; % queue of cat_parallelize2 (with job.popts, e.g. workdir; RD20261210)
     else
-      cat_parallelize(job,mfilename);
-    end 
+      pfunc = @cat_parallelize;
+    end
+    if nargout==1
+      varargout{1} = pfunc(job,mfilename);
+    else
+      pfunc(job,mfilename);
+    end
     return
-  end  
+  end
   
   
   % normal processing

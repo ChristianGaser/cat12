@@ -82,13 +82,35 @@ function varargout = cat_parallelize2(job,func,datafield,popts)
 %                otherwise the processing is in the input directories.
 %                Each package tests the free space again before it copies
 %                its input (e.g. for other processes that use the disk).
+%                For surfaces (GIfTI files and surface data of CAT, e.g.
+%                lh.thickness.<name>), all files of the subject in the
+%                directory are copied (*.<name> and *.<name>.*, e.g. both
+%                hemispheres, sphere.reg, white, and pial).
 %   .workspace.. disk space of the results of a package in the work
 %                directory in GB (2)
+%   .gunzipin .. unzip the zipped input images (.nii.gz of the data
+%                fields) for the processing (0 - no, 1 - yes), i.e. in the
+%                work directory or otherwise next to the file (removed
+%                after the package). An existing image with the name of
+%                the unzipped image, missing write access, or an image of
+%                another package at the same time lead to a work
+%                directory for this package (tempdir). The output of the
+%                package refers to the zipped input images.
+%   .gzipout  .. zip the new images (.nii) of the package (0 - no, 1 -
+%                yes) in the work directory (popts.workdir or otherwise
+%                tempdir) before they are copied back, where a former
+%                unzipped version of an image is removed (i.e. replaced).
+%                The output of the package refers to the zipped images
+%                (but not text or MAT files). Without work directory (no
+%                write access or free space), the images are not zipped.
 %   .output   .. outputs of func (-1 - if requested, 0 - none, e.g. for
 %                functions with outputs that are not required, 1 - yes)
 %   .nthreads .. computational threads per worker (0 - computational
 %                threads of this process / workers)
 %   .name     .. name in the messages (func)
+%                The options can also be given by the field popts of the
+%                job (e.g. job.popts.workdir of a batch or script), where
+%                the options of the calling function (popts) have priority.
 %  out        .. merged output of the packages (if requested)
 %  status     .. struct array of the packages with the fields items, files,
 %                err (error message), log, worker (0 - main process), and
@@ -123,6 +145,12 @@ function varargout = cat_parallelize2(job,func,datafield,popts)
   end
   if ~exist('datafield','var') || isempty(datafield), datafield = 'data'; end
   if ~exist('popts','var') || isempty(popts), popts = struct(); end
+  if isfield(job,'popts') && isstruct(job.popts) % (options of the job, RD20261210)
+    FN = fieldnames(job.popts);
+    for fi = 1:numel(FN)
+      if ~isfield(popts,FN{fi}), popts.(FN{fi}) = job.popts.(FN{fi}); end
+    end
+  end
   popts = checkOptions(popts,func);
 
   % fields of the job that were given by the old version
@@ -175,8 +203,11 @@ function varargout = cat_parallelize2(job,func,datafield,popts)
   ctx.diary     = popts.diary;
   ctx.workspace = popts.workspace;
   ctx.nwork     = max(1,nw); % (packages at the same time in the work directory)
+  ctx.gunzipin  = popts.gunzipin;
+  ctx.gzipout   = popts.gzipout;
   Pq = queueDir(popts);
   ctx.workroot  = workRoot(popts,ctx,files);
+  ctx.workalt   = workAlt(ctx);
   save(fullfile(Pq,'context.mat'),'-struct','ctx');
   res = cell(1,np); done = false(1,np);
 
@@ -201,7 +232,7 @@ function varargout = cat_parallelize2(job,func,datafield,popts)
       fprintf('  Process %d: %s\n',wi,spm_file(Plog{wi},'link','edit(''%s'')'));
       pause(0.5 + rand(1)/10); % (starting many processes at once can cause MATLAB errors)
     end
-    wclean = onCleanup(@() stopWorkers(Pq,nw,ctx.workroot)); % (e.g. after an interruption of the main process)
+    wclean = onCleanup(@() stopWorkers(Pq,nw,{ctx.workroot,ctx.workalt})); % (e.g. after an interruption of the main process)
     opened = ~popts.openlog | ~canEdit; opened = repmat(opened,1,nw);
 
     % output of the finished packages until all workers are finished
@@ -252,6 +283,7 @@ function varargout = cat_parallelize2(job,func,datafield,popts)
     done(k) = true;
   end
   if exist('wclean','var'), clear wclean; end
+  gunzipCleanup(Pq); % (images unzipped next to the files by packages of stopped workers)
 
   % merged output in the order of the packages
   if nout
@@ -281,7 +313,7 @@ function popts = checkOptions(popts,func)
 %checkOptions. Default options of the parallel processing (see help).
   def = struct('packages',{{}},'psize',0,'openlog',0,'logdir','','logname','', ...
     'replay',0,'diary',1,'printfun',[],'mergefun',[],'qroot','','qprefix','catPar_','workdir','','workspace',2, ...
-    'output',-1,'nthreads',0,'name',func);
+    'gunzipin',0,'gzipout',0,'output',-1,'nthreads',0,'name',func);
   FN = fieldnames(def);
   for fi = 1:numel(FN)
     if ~isfield(popts,FN{fi}), popts.(FN{fi}) = def.(FN{fi}); end
@@ -385,18 +417,44 @@ end
 function output = runPackage(S,k,Pq)
 %runPackage. Process the package k of the context S (in the work directory
 %  S.workroot, see workIn and workOut) with the output of func (or []).
-  job = packageJob(S,k); output = []; W = [];
-  if ~isempty(S.workroot)
-    [~,qname] = fileparts(Pq);
-    [job,W]   = workIn(job,S,fullfile(S.workroot,sprintf('catParWork_%s_p%04d',qname,k)));
+%  Without work directory, the zipped input images are unzipped next to
+%  the files (S.gunzipin, see gunzipNext), and the alternative work
+%  directory S.workalt is used to zip the output images (S.gzipout) or
+%  if the images cannot be unzipped next to the files.
+  job = packageJob(S,k); output = []; W = []; G = [];
+  [~,qname] = fileparts(Pq);
+  root = S.workroot;
+  if isempty(root) && S.gzipout, root = S.workalt; end
+  if isempty(root) && S.gunzipin
+    [job,G,ok] = gunzipNext(job,S,Pq,k);
+    if ~ok, root = S.workalt; end
+  end
+  if ~isempty(root)
+    [job,W] = workIn(job,S,fullfile(root,sprintf('catParWork_%s_p%04d',qname,k)));
+    if isempty(W) && S.gunzipin && isempty(G), [job,G] = gunzipNext(job,S,Pq,k); end % (no free space)
   end
   try
     if S.nout, output = feval(S.func,job); else, feval(S.func,job); end
   catch e
-    if ~isempty(W), workOut(W); end % (e.g. the logs of the error)
+    if ~isempty(W), workOut(W,S); end % (e.g. the logs of the error)
+    gunzipClean(G,Pq,k);
     rethrow(e);
   end
-  if ~isempty(W), output = workOut(W,output); end
+  if ~isempty(W), output = workOut(W,S,output); end
+  if ~isempty(G)
+    output = replaceExact(output,{G.nii},{G.gz}); % (the zipped input in the output)
+    gunzipClean(G,Pq,k);
+  end
+end
+% =========================================================================
+function S = contextDefaults(S)
+%contextDefaults. Fields of the context S of newer versions (e.g. for
+%  workers of a context of a former version).
+  def = struct('gunzipin',0,'gzipout',0,'workroot','','workalt','');
+  FN  = fieldnames(def);
+  for fi = 1:numel(FN)
+    if ~isfield(S,FN{fi}), S.(FN{fi}) = def.(FN{fi}); end
+  end
 end
 % =========================================================================
 function root = workRoot(popts,S,files)
@@ -441,6 +499,30 @@ function root = workRoot(popts,S,files)
   end
 end
 % =========================================================================
+function root = workAlt(S)
+%workAlt. Alternative work directory of the packages of the context S
+%  without work directory (S.workroot) for the zipping of the output
+%  images (S.gzipout) and for the packages with zipped input images that
+%  cannot be unzipped next to the files (S.gunzipin, see gunzipNext): the
+%  temporary directory of the system (tempdir) with write access and enough
+%  free space for the packages at the same time (see workNeed).
+  root = '';
+  if ~isempty(S.workroot) || ~(S.gunzipin || S.gzipout), return; end
+  workRemoveOld(tempdir);
+  need = workNeed(S);
+  [ok,msg] = cat_io_dcm2bids_helper('workCheck',tempdir,need);
+  if ok
+    root = tempdir;
+    if S.gzipout
+      fprintf('  Work directory: %s (to zip the output images, %0.0f GB required)\n',root,need);
+    else
+      fprintf('  Unzip the input images next to the files (otherwise in the work directory %s)\n',root);
+    end
+  elseif S.gzipout
+    cat_io_cprintf('warn','  No work directory to zip the output images (%s in %s), i.e. the images are not zipped.\n',msg,tempdir);
+  end
+end
+% =========================================================================
 function workRemoveOld(root)
 %workRemoveOld. Remove work directories of packages in root that are older
 %  than one day (e.g. of interrupted runs).
@@ -466,30 +548,69 @@ function need = workNeed(S)
   need = sum(GB(1:min(S.nwork,numel(GB)))) + 5;
 end
 % =========================================================================
-function [Psrc,bytes,P,F] = workFiles(job,S)
+function [Psrc,bytes,P,F,unz] = workFiles(job,S)
 %workFiles. Input files Psrc of the package job (with their size in bytes)
 %  that are copied into the work directory: the existing files P of the
 %  data fields F of the job and their files with the same name (e.g. BIDS
-%  sidecars).
-  F = {S.datafield};
-  if isfield(job,'datafields'), F = [F; job.datafields(:)]; end
+%  sidecars), for surfaces all files of the subject (see surfFiles). The
+%  zipped input images that are unzipped into the work directory
+%  (S.gunzipin) are marked by unz (with their unzipped size in bytes).
+  F = dataFields(job,S);
   P = {};
   for fi = 1:numel(F)
     if isfield(job,F{fi}), P = [P; allStrings(job.(F{fi}))]; end %#ok<AGROW>
   end
   P = unique(spm_file(P,'number',''));
   P = P(cellfun(@(p) exist(p,'file') == 2,P));
-  Psrc = {}; bytes = [];
+  Psrc = {}; bytes = []; unz = false(0,1);
   for pi = 1:numel(P)
     [pp,ff,ee] = fileparts(P{pi});
     if strcmp(ee,'.gz'), [~,ff] = fileparts(ff); end % (name without .nii.gz)
-    D = dir(fullfile(pp,[ff '.*']));
+    D = [dir(fullfile(pp,[ff '.*'])); surfFiles(P{pi})];
     for di = 1:numel(D)
       if D(di).isdir, continue; end
-      Psrc{end+1,1} = fullfile(pp,D(di).name); bytes(end+1,1) = D(di).bytes; %#ok<AGROW>
+      Psrc{end+1,1} = fullfile(pp,D(di).name); %#ok<AGROW>
+      unz(end+1,1)  = S.gunzipin && strcmp(Psrc{end},P{pi}) && endsWith(P{pi},'.nii.gz'); %#ok<AGROW>
+      if unz(end), bytes(end+1,1) = gzSize(Psrc{end}); else, bytes(end+1,1) = D(di).bytes; end %#ok<AGROW>
     end
   end
-  [Psrc,ui] = unique(Psrc); bytes = bytes(ui);
+  [Psrc,ui] = unique(Psrc); bytes = bytes(ui); unz = unz(ui);
+end
+% =========================================================================
+function F = dataFields(job,S)
+%dataFields. Data fields of the job with the items (S.datafield and
+%  job.datafields).
+  F = {S.datafield};
+  if isfield(job,'datafields'), F = [F; job.datafields(:)]; end
+end
+% =========================================================================
+function D = surfFiles(P)
+%surfFiles. Files of the subject of the surface file P in its directory
+%  (dir structure, empty for other files), i.e. *.<name> and *.<name>.*
+%  with the subject name of cat_surf_info (e.g. lh/rh, central, sphere.reg,
+%  white, pial, thickness).
+  D = dir(P); D = D([]); % (empty with the fields of dir)
+  [pp,ff,ee] = fileparts(P);
+  if ~strcmp(ee,'.gii') && isempty(regexp([ff ee],'(^|\.)(lh|rh|lc|rc|cb|mesh)\.','once')), return; end
+  try
+    sinfo = cat_surf_info(P,0);
+  catch
+    return
+  end
+  if isempty(sinfo.name), return; end
+  D = [dir(fullfile(pp,['*.' sinfo.name])); dir(fullfile(pp,['*.' sinfo.name '.*']))];
+end
+% =========================================================================
+function b = gzSize(P)
+%gzSize. Size of the unzipped file of the zipped file P in bytes by the
+%  gzip trailer (ISIZE, the size modulo 4 GB, i.e. at least the size of
+%  the zipped file, see RFC 1952).
+  D = dir(P); b = D.bytes;
+  fid = fopen(P,'r'); if fid < 0, return; end
+  fseek(fid,-4,'eof'); n = fread(fid,1,'uint32',0,'ieee-le'); fclose(fid);
+  if isempty(n), return; end
+  while n < D.bytes, n = n + 2^32; end
+  b = n;
 end
 % =========================================================================
 function [job,W] = workIn(job,S,root)
@@ -502,43 +623,65 @@ function [job,W] = workIn(job,S,root)
 %  time (e.g. if other processes use the disk), i.e. the package is
 %  processed in the input directories.
   W = [];
-  [Psrc,bytes,P,F] = workFiles(job,S);
-  [ok,msg] = cat_io_dcm2bids_helper('workCheck',S.workroot,sum(bytes) / 1e9 + S.nwork * S.workspace + 5);
+  [Psrc,bytes,P,F,unz] = workFiles(job,S);
+  [ok,msg] = cat_io_dcm2bids_helper('workCheck',fileparts(root),sum(bytes) / 1e9 + S.nwork * S.workspace + 5);
   if ~ok
     cat_io_cprintf('warn','  Work directory not used for this package (%s), i.e. processing in the input directories.\n',msg);
     return
   end
-  W = struct('root',root,'in',{{}},'date',[],'bytes',[]);
+  W = struct('root',root,'in',{{}},'date',[],'bytes',[],'gzsrc',{{}},'gzwork',{{}});
   for pi = 1:numel(Psrc)
     Pdst = workPath(W.root,Psrc{pi});
     if ~exist(fileparts(Pdst),'dir'), mkdir(fileparts(Pdst)); end
-    copyfile(Psrc{pi},Pdst);
+    if unz(pi) % (unzipped input image, never copied back, see workOut)
+      Pdst = char(gunzip(Psrc{pi},fileparts(Pdst)));
+      W.gzsrc{end+1} = Psrc{pi}; W.gzwork{end+1} = Pdst;
+    else
+      copyfile(Psrc{pi},Pdst);
+    end
     Dd = dir(Pdst); W.in{end+1} = Pdst; W.date(end+1) = Dd.datenum; W.bytes(end+1) = Dd.bytes;
   end
   for fi = 1:numel(F)
     if isfield(job,F{fi})
-      for pi = 1:numel(P), job.(F{fi}) = replaceStrings(job.(F{fi}),P{pi},workPath(W.root,P{pi})); end
+      for pi = 1:numel(P)
+        Pw = workPath(W.root,P{pi});
+        if any(strcmp(W.gzsrc,P{pi})), Pw = Pw(1:end-3); end % (unzipped image)
+        job.(F{fi}) = replaceStrings(job.(F{fi}),P{pi},Pw);
+      end
     end
   end
 end
 % =========================================================================
-function output = workOut(W,output)
+function output = workOut(W,S,output)
 %workOut. Copy the new and changed files of the work directory W.root back
 %  (to their original path), where the paths of the work directory are
 %  replaced in text files (e.g. XML reports and logs), MAT files, and the
-%  output, and remove the work directory.
+%  output, and remove the work directory. The unzipped input images are
+%  not copied back (and refer to the zipped images in the output), and
+%  the new images (.nii, not the inputs) are zipped before (S.gzipout).
   if ~exist(W.root,'dir'), return; end
   roots = {W.root};
   if startsWith(W.root,'/var/'), roots{end+1} = ['/private' W.root]; end % (macOS)
   if startsWith(W.root,'/private/var/'), roots{end+1} = W.root(9:end); end
   D = dir(fullfile(W.root,'**','*')); D = D(~[D.isdir]);
+  Pz = {}; % (zipped images in the work directory)
   for di = 1:numel(D)
     Pw = fullfile(D(di).folder,D(di).name);
+    if any(strcmp(W.gzwork,Pw)), continue; end % (unzipped input)
     ii = find(strcmp(W.in,Pw),1);
     if ~isempty(ii) && W.date(ii) == D(di).datenum && W.bytes(ii) == D(di).bytes, continue; end % (input)
     Po = Pw(numel(W.root)+1:end);
     if ispc, Po = [Po(2) ':' Po(3:end)]; end % (drive, see workPath)
     if strcmp(D(di).name,'dataset_description.json') && exist(Po,'file'), continue; end % (written by cat_io_BIDS if missing)
+    if S.gzipout && isempty(ii) && endsWith(Pw,'.nii')
+      try
+        gzip(Pw); delete(Pw); Pz{end+1} = Pw; %#ok<AGROW>
+        if exist(Po,'file'), delete(Po); end % (former unzipped version of the image)
+        Pw = [Pw '.gz']; Po = [Po '.gz'];
+      catch e
+        cat_io_cprintf('warn','  Cannot zip "%s": %s\n',Pw,e.message);
+      end
+    end
     if ~exist(fileparts(Po),'dir'), mkdir(fileparts(Po)); end
     copyfile(Pw,Po);
     [~,~,ee] = fileparts(Po);
@@ -558,10 +701,84 @@ function output = workOut(W,output)
       cat_io_cprintf('warn','  Cannot replace the work directory in "%s": %s\n',Po,e.message);
     end
   end
-  if nargin > 1
+  if nargin > 2
+    for ri = 1:numel(roots) % (zipped images and inputs in the output)
+      output = replaceExact(output,strrep(W.gzwork,W.root,roots{ri}),W.gzsrc);
+      output = replaceExact(output,strrep(Pz,W.root,roots{ri}),strcat(strrep(Pz,W.root,roots{ri}),'.gz'));
+    end
     for ri = 1:numel(roots), output = replaceStrings(output,roots{ri},''); end
   end
   rmdir(W.root,'s');
+end
+% =========================================================================
+function [job,G,ok] = gunzipNext(job,S,Pq,k)
+%gunzipNext. Unzip the zipped input images of the package k (.nii.gz of
+%  the data fields of the job) next to the files for the processing
+%  without work directory, i.e. the job gets the unzipped images (G with
+%  the zipped and unzipped images) that are removed after the package (see
+%  gunzipClean) or at the end of the processing (e.g. of stopped workers,
+%  see gunzipCleanup by the record p####_gunzip.txt in the queue directory
+%  Pq). It fails (ok false, nothing unzipped) for an existing image with
+%  the name of the unzipped image (e.g. of the user or of another package
+%  at the same time, claimed in the queue directory), without write access,
+%  or for other errors.
+  G = struct('gz',{},'nii',{},'lock',{}); ok = true;
+  F = dataFields(job,S);
+  P = {};
+  for fi = 1:numel(F)
+    if isfield(job,F{fi}), P = [P; allStrings(job.(F{fi}))]; end %#ok<AGROW>
+  end
+  P = unique(spm_file(P,'number',''));
+  P = P(endsWith(P,'.nii.gz') & cellfun(@(p) exist(p,'file') == 2,P));
+  Prec = fullfile(Pq,sprintf('p%04d_gunzip.txt',k));
+  for pi = 1:numel(P)
+    Pn   = P{pi}(1:end-3);
+    lock = fullfile(Pq,sprintf('gunzip_%08x.lock',typecast(int32(java.lang.String(Pn).hashCode()),'uint32')));
+    if ~claim(lock), ok = false; break; end
+    if exist(Pn,'file'), rmdir(lock); ok = false; break; end
+    try
+      fid = fopen(Prec,'a'); fprintf(fid,'%s\n',Pn); fclose(fid); % (before the image exists)
+      gunzip(P{pi},fileparts(P{pi}));
+      G(end+1) = struct('gz',P{pi},'nii',Pn,'lock',lock); %#ok<AGROW>
+    catch
+      if exist(Pn,'file'), delete(Pn); end
+      rmdir(lock); ok = false; break;
+    end
+  end
+  if ~ok, gunzipClean(G,Pq,k); G = G([]); return; end
+  for fi = 1:numel(F)
+    if isfield(job,F{fi})
+      for gi = 1:numel(G), job.(F{fi}) = replaceStrings(job.(F{fi}),G(gi).gz,G(gi).nii); end
+    end
+  end
+end
+% =========================================================================
+function gunzipClean(G,Pq,k)
+%gunzipClean. Remove the images that were unzipped next to the files by
+%  the package k (G, see gunzipNext) with their claims and record in the
+%  queue directory Pq.
+  for gi = 1:numel(G)
+    if exist(G(gi).nii,'file'), delete(G(gi).nii); end
+    if exist(G(gi).lock,'dir'), rmdir(G(gi).lock); end
+  end
+  Prec = fullfile(Pq,sprintf('p%04d_gunzip.txt',k));
+  if exist(Prec,'file'), delete(Prec); end
+end
+% =========================================================================
+function gunzipCleanup(Pq)
+%gunzipCleanup. Remove the images that were unzipped next to the files
+%  by packages that were not finished (e.g. of stopped workers, see the
+%  records p####_gunzip.txt of gunzipNext in the queue directory Pq), if
+%  the zipped image exists.
+  D = dir(fullfile(Pq,'p*_gunzip.txt'));
+  for di = 1:numel(D)
+    Prec = fullfile(D(di).folder,D(di).name);
+    L = strtrim(strsplit(fileread(Prec),newline));
+    for li = 1:numel(L)
+      if ~isempty(L{li}) && exist(L{li},'file') && exist([L{li} '.gz'],'file'), delete(L{li}); end
+    end
+    delete(Prec);
+  end
 end
 % =========================================================================
 function Pw = workPath(root,P)
@@ -601,6 +818,28 @@ function v = replaceStrings(v,a,b)
   end
 end
 % =========================================================================
+function v = replaceExact(v,a,b)
+%replaceExact. Replace the strings a{i} by b{i} in all strings of a
+%  (nested) cell or struct that are a{i} (also with a frame number, e.g.
+%  ',1'), i.e. not as part of other strings (e.g. x.nii in x.nii.gz).
+  if isempty(a), return; end
+  if ischar(v)
+    if size(v,1) > 1, v = char(replaceExact(cellstr(v),a,b)); return; end
+    for i = 1:numel(a)
+      if strcmp(v,a{i}) || startsWith(v,[a{i} ','])
+        v = [b{i} v(numel(a{i})+1:end)]; return
+      end
+    end
+  elseif iscell(v)
+    for i = 1:numel(v), v{i} = replaceExact(v{i},a,b); end
+  elseif isstruct(v)
+    FN = fieldnames(v);
+    for i = 1:numel(v)
+      for fi = 1:numel(FN), v(i).(FN{fi}) = replaceExact(v(i).(FN{fi}),a,b); end
+    end
+  end
+end
+% =========================================================================
 function ok = hasOutput(func)
 %hasOutput. Test if the function func has an output.
   try
@@ -635,10 +874,12 @@ function worker(Pq,wi)
   if exist('matlabProcessID','file'), pid = matlabProcessID; else, fn = 'getpid'; pid = feature(fn); end % (older releases)
   fid = fopen(fullfile(Pq,sprintf('w%02d.pid',wi)),'w'); fprintf(fid,'%d',pid); fclose(fid);
   wdone = onCleanup(@() touch(fullfile(Pq,sprintf('w%02d.done',wi))));
-  S = load(fullfile(Pq,'context.mat'));
+  S = contextDefaults(load(fullfile(Pq,'context.mat')));
   path(S.mpath);
   global cprintferror %#ok<GVMIS>
   cprintferror = 1 + S.markup; % (simple printing, or markup of the styles for printLog)
+  global catParallelWorker %#ok<GVMIS>
+  catParallelWorker = 1; % (no progress bar windows, see cat_progress_bar)
   evalc('spm(''defaults'',''fmri''); spm_jobman(''initcfg'');'); % (batch system)
   setDefaults(S.spmdef,S.catdef);
   warning('off','MATLAB:maxNumCompThreads:Deprecated'); maxNumCompThreads(S.nthreads);
@@ -798,24 +1039,29 @@ function act = workersActive(Pq,nw,t0)
   end
 end
 % =========================================================================
-function stopWorkers(Pq,nw,workroot)
+function stopWorkers(Pq,nw,workroots)
 %stopWorkers. Stop the workers that are still running (e.g. after an
-%  interruption of the main process) and remove their work directories.
+%  interruption of the main process) and remove their work directories
+%  (in the work directories workroots) and the images that they unzipped
+%  next to the files.
   if ~exist(Pq,'dir'), return; end
-  if ~isempty(workroot)
-    [~,qname] = fileparts(Pq);
-  end
+  [~,qname] = fileparts(Pq);
+  stopped = false;
   for wi = 1:nw
     pid = workerPID(Pq,wi);
     if ~isnan(pid) && ~exist(fullfile(Pq,sprintf('w%02d.done',wi)),'file') && processRuns(pid)
       if ispc, system(sprintf('taskkill /F /PID %d',pid)); else, system(sprintf('kill %d',pid)); end
       cat_io_cprintf('warn','  Stopped parallel process %d (PID %d).\n',wi,pid);
+      stopped = true;
     end
   end
-  if ~isempty(workroot)
-    D = dir(fullfile(workroot,['catParWork_' qname '_p*'])); % (packages of stopped or failed workers)
+  if stopped, pause(1); end % (end of the processes)
+  for ri = 1:numel(workroots)
+    if isempty(workroots{ri}), continue; end
+    D = dir(fullfile(workroots{ri},['catParWork_' qname '_p*'])); % (packages of stopped or failed workers)
     for di = 1:numel(D), try, rmdir(fullfile(D(di).folder,D(di).name),'s'); end; end %#ok<TRYNC>
   end
+  try, gunzipCleanup(Pq); end %#ok<TRYNC>
 end
 % =========================================================================
 function pid = workerPID(Pq,wi)

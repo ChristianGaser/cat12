@@ -113,10 +113,14 @@ function vout = cat_surf_resamp(varargin)
 
   % split job and data into separate processes to save computation time
   if isfield(job,'nproc') && job.nproc>0 && (~isfield(job,'process_index')) && (size(P,1)>1)
-    %if nargout==1
-    vout.Psdata = cat_parallelize(job,mfilename,'data_surf');
+    if isfield(job,'pmethod') && job.pmethod==2
+      % queue of cat_parallelize2 (with job.popts, e.g. workdir; RD20261210)
+      if nargout, vout = cat_parallelize2(job,mfilename,'data_surf'); else, cat_parallelize2(job,mfilename,'data_surf'); end
+    else
+      vout.Psdata = cat_parallelize(job,mfilename,'data_surf');
+    end
     return
-  end  
+  end
   
   % normal processing
   % ____________________________________________________________________

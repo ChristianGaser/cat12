@@ -86,9 +86,14 @@ function varargout = cat_surf_parameters(job)
   if ~isfield(job,'GIL'), job.GIL = 0; end
   
   % split job and data into separate processes to save computation time
-  if isfield(job,'nproc') && job.nproc>0 && (~isfield(job,'process_index')) && numel(job.data_surf)>1 % no parallel processsing for just one file 
-  
-    varargout{1} = cat_parallelize(job,mfilename,'data_surf');
+  if isfield(job,'nproc') && job.nproc>0 && (~isfield(job,'process_index')) && numel(job.data_surf)>1 % no parallel processsing for just one file
+
+    if isfield(job,'pmethod') && job.pmethod==2
+      % queue of cat_parallelize2 (with job.popts, e.g. workdir; RD20261210)
+      if nargout, varargout{1} = cat_parallelize2(job,mfilename,'data_surf'); else, cat_parallelize2(job,mfilename,'data_surf'); end
+    else
+      varargout{1} = cat_parallelize(job,mfilename,'data_surf');
+    end
     return
   end
 
@@ -702,9 +707,9 @@ function varargout = cat_surf_parameters(job)
   cat_progress_bar('Clear');  
   
   if nargout && ~exist('varargout','var'),  varargout{1} = struct(''); end
-  
+
   % remove files that do not exist
-  varargout{1} = cat_io_checkdepfiles( varargout{1} );
+  if nargout, varargout{1} = cat_io_checkdepfiles( varargout{1} ); end % (RD20261210: also without output)
 end
 
 %=======================================================================

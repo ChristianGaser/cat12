@@ -106,7 +106,11 @@ function varargout = cat_surf_calc(job)
 
     % split job and data into separate processes to save computation time
     if job.nproc>0 && (~isfield(job,'process_index'))
-      cat_parallelize(job,mfilename,'cdata');
+      if isfield(job,'pmethod') && job.pmethod==2
+        cat_parallelize2(job,mfilename,'cdata'); % queue (with job.popts, e.g. workdir; RD20261210)
+      else
+        cat_parallelize(job,mfilename,'cdata');
+      end
       return
     elseif isfield(job,'printPID') && job.printPID 
       cat_display_matlab_PID
@@ -170,7 +174,11 @@ function varargout = cat_surf_calc(job)
     
     % split job and data into separate processes to save computation time
     if job.nproc>0 && (~isfield(job,'process_index'))
-      cat_parallelize(job,mfilename,'cdata');
+      if isfield(job,'pmethod') && job.pmethod==2
+        cat_parallelize2(job,mfilename,'cdata'); % queue (with job.popts, e.g. workdir; RD20261210)
+      else
+        cat_parallelize(job,mfilename,'cdata');
+      end
       return
     elseif isfield(job,'printPID') && job.printPID 
       cat_display_matlab_PID

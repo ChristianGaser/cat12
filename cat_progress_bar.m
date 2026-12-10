@@ -37,6 +37,7 @@ function cat_progress_bar(action,varargin)
 % $Id$
 
 persistent sum_time time_old n_iterations Fwaitbar progress_step Fwaitbartype Fwaitbarname
+global catParallelWorker %#ok<GVMIS> % (set in the background processes of cat_parallelize(2))
 
 %if ~nargin, action = 'Init'; end % this cannot work as init requires input
 if ~nargin, help cat_progress_bar; return; end
@@ -52,7 +53,12 @@ if strcmpi(action,'init')
         bartype = 'bar'; 
     end
   else
-    bartype = 'bar';  
+    bartype = 'bar';
+  end
+  % no windows in the background processes of cat_parallelize(2), whose
+  % main process shows the progress (RD20261210)
+  if strcmp(bartype,'bar') && ~isempty(catParallelWorker) && catParallelWorker
+    bartype = 'none';
   end
 elseif strcmpi(action,'off') || strcmpi(action,'silent') || strcmpi(action,'quite') || strcmpi(action,'')
   return
@@ -76,7 +82,7 @@ else
   end
 end
 switch bartype
-    case {'bar','cmd','cmd%'}
+    case {'bar','cmd','cmd%','none'} % ('none' - no output, see init)
       switch lower(action)
           % Initialise
           %-------------------------------------------------------------------
