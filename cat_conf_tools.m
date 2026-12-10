@@ -15,6 +15,16 @@ function tools = cat_conf_tools(expert)
   
 % multi use fields
 % -----------------------------------------------------------------------
+  
+  % parallel processes (as nproc of the CAT segmentation, but at most 4, 
+  % as the DTI and rs-fMRI preprocessing need more memory)
+  try
+    numcores = min(4,max(cat_get_defaults('extopts.nproc'),1)); 
+    if ispc, numcores = max(1,round(numcores/2)); end
+  catch
+    numcores = 0; 
+  end
+  if numcores == 1 || isdeployed, numcores = 0; end
 
   % just used once 
   data_xml          = cfg_files;
@@ -178,7 +188,7 @@ function tools = cat_conf_tools(expert)
   [~,~,ROIsum]                = cat_conf_ROI(expert);
   resize                      = conf_vol_resize(data,prefix,expert,outdir);
   avg_img                     = conf_vol_average(data,outdir,expert);
-  savg                        = conf_vol_savg(prefix,verb,expert);
+  savg                        = conf_vol_savg(prefix,verb,expert,numcores);
   realign                     = conf_vol_series_align(data,expert);
   shootlong                   = conf_shoot(expert); 
   [sanlm,sanlm2]              = conf_vol_sanlm(data,intlim,spm_type,prefix,suffix,lazy,expert);
@@ -194,7 +204,7 @@ function tools = cat_conf_tools(expert)
   qa                          = conf_vol_qa(expert,outdir);
   catreport                   = conf_main_report(data_xml,outdir,expert);
   multi_subject_imcalc        = conf_vol_imcalc(prefix);
-  spm_segment2                = cat_spm_segment(expert);
+  spm_segment2                = cat_spm_segment(expert,numcores);
 
 % create main batch 
 % -------------------------------------------------------------------------
@@ -258,290 +268,310 @@ function tools = cat_conf_tools(expert)
   %end
 return
 %_______________________________________________________________________
-function savg = conf_vol_savg(prefix,verb,expert)
-%conf_vol_savg. GUI setup for subject-session average tool
+function savg = conf_vol_savg(prefix,verb,expert,numcores)
+%conf_vol_savg. GUI setup for the subject-session average tool 
+%  (cat_vol_savg, rebuilt 2026-12). 
 
-  
-  % files per subject 
+  % input data
+  % -----------------------------------------------------------------------
   subjectdirs         = cfg_files;
   subjectdirs.tag     = 'subjectdirs';
   subjectdirs.name    = 'BIDS subject directories';
-  subjectdirs.help    = {'Select directories of subjects or sessions that contain (gzipped) NIFTI files (in subdirectories) for averaging.' ''};
   subjectdirs.filter  = 'dir';
+  subjectdirs.num     = [1 Inf];
+  subjectdirs.help    = {'Select subject directories (sub-*) with session directories (ses-*) and (gzipped) NIFTI files. ' ''};
   
   sessiondirs         = cfg_files;
   sessiondirs.tag     = 'sessiondirs';
-  sessiondirs.name    = 'BIDS session directories';
-  sessiondirs.help    = {'Select session directories that contain (gzipped) NIFTI files (in subdirectories) for averaging.' ''};
+  sessiondirs.name    = 'Session directories';
   sessiondirs.filter  = 'dir';
+  sessiondirs.num     = [1 Inf];
+  sessiondirs.help    = {'Select session directories with (gzipped) NIFTI files. Each directory is averaged separately. ' ''};
   
-  session           = cfg_files;
-  session.num       = [1 Inf];
-  session.tag       = 'session';
-  session.name      = 'Session files';
-  session.ufilter   = '.*.nii'; 
-  session.filter    = 'any'; % also want nii.gz
-  session.help      = {'Select all (gzipped) NIFTI images (of this session) that should be averaged. '};
+  session             = cfg_files;
+  session.tag         = 'session';
+  session.name        = 'Session files';
+  session.filter      = 'any'; 
+  session.ufilter     = '.*\.nii(\.gz)?$'; 
+  session.num         = [1 Inf];
+  session.help        = {'Select the (gzipped) NIFTI files of one session. ' ''};
 
-  subject           = cfg_repeat;
-  subject.tag       = 'subject';
-  subject.name      = 'Subject';
-  subject.values    = {session,sessiondirs};
-  subject.val       = {session}; 
-  subject.num       = [1 Inf];
-  subject.help      = {'Define sessions of a subject.'};
+  subject             = cfg_repeat;
+  subject.tag         = 'subject';
+  subject.name        = 'Subject';
+  subject.values      = {session,sessiondirs};
+  subject.val         = {session}; 
+  subject.num         = [1 Inf];
+  subject.help        = {'Define the sessions of one subject by files or directories. ' ''};
   
-  scans             = session;
-  scans.name        = 'Subject files';
-  scans.help        = {'Select all (gzipped) NIFTI images for this subject that should be averaged. '};
+  scans               = session;
+  scans.name          = 'Subject files';
+  scans.help          = {'Select the (gzipped) NIFTI files of one subject. Files are grouped into sessions by their BIDS session entity (ses-*). ' ''};
 
-  subjects          = cfg_repeat;
-  subjects.tag      = 'subjects';
-  subjects.name     = 'Subjects/Sessions';
-  if expert
-    subjects.values = {subjectdirs,sessiondirs,subject,scans};
-  else
-    subjects.values = {subjectdirs,subject};
-  end
-  subjects.val      = {subjectdirs}; 
-  subjects.num      = [1 Inf];
-  subjects.help     = {
-   ['Specify a set of files for a number of subjects or select a set of directories, each with subject-specific scans (in subdirs). ' ...
-    'For example, if you have images in a BIDS structure you can select the subjects by choosing the subject or session directory. ']
-    ''
-    };
+  subjects            = cfg_repeat;
+  subjects.tag        = 'subjects';
+  subjects.name       = 'Subjects';
+  subjects.values     = {subjectdirs,sessiondirs,subject,scans};
+  subjects.val        = {subjectdirs}; 
+  subjects.num        = [1 Inf];
+  subjects.help       = {'Select BIDS subject directories or define subjects by sessions and files. ' ''};
 
 
   % data selectors
   % -----------------------------------------------------------------------
-
-  % file limitations (DEVELOPER)
-  filelim                = cfg_entry;
-  filelim.tag            = 'filelim';
-  filelim.name           = 'File number limit (Expert)';
-  filelim.strtype        = 'n';
-  filelim.num            = [1 1];
-  filelim.val            = {inf}; 
-  %filelim.hidden         = expert<1; % good for tests
-  filelim.help           = {'Just to support quick tests. '}; 
-  
-  % seplist
-  seplist                = cfg_entry;
-  seplist.tag            = 'seplist';
-  seplist.name           = 'Data separation list';
-  seplist.strtype        = 's';
-  seplist.num            = [0 Inf];
-  seplist.val            = {'_T1w _T2w _PD _inv1-T2w _inv2-T1w _unic-T1w _FLAIR _T2star' }; % 'T1w T2w PD inv1 inv2' 
-  seplist.help           = {
-   ['Enter keywords to separate files in the averaging process, e.g., to separate protocols (T1w,T2w etc.). ' ...
-    'Each keyword defines a group of images that are averaged separately. ' ...
-    'Keywords can be BIDS suffixes (e.g., "_T1w") or entities (e.g., "acq-mprage") and have to be followed by "_" or the file extension in the filename, ' ...
-    'i.e., "acq-mp" does not select "acq-mprage". ' ...
-    'Use empty field to average all available images that fulfill the other constraints. ']
+  seplist             = cfg_entry;
+  seplist.tag         = 'seplist';
+  seplist.name        = 'Sequence keywords';
+  seplist.strtype     = 's';
+  seplist.num         = [0 Inf];
+  seplist.val         = {'_T1w'}; 
+  seplist.help        = {
+   ['Keywords that define groups of images that are averaged separately, e.g., "_T1w _T2w" or "acq-mprage". ' ...
+    'Keywords have to be followed by "_" or the file extension. Use an empty field to average all selected images. '] 
     ''};
   
-  % blacklist
-  blacklist              = cfg_entry;
-  blacklist.tag          = 'blacklist';
-  blacklist.name         = 'Blacklist';
-  blacklist.strtype      = 's';
-  blacklist.num          = [0 Inf];
-  blacklist.val          = {''};
-  blacklist.help         = {'Enter strings to exclude files, e.g., protocols you don''t want to include (e.g., "acq-lowres" or "_FLAIR"). ' ''};
+  blacklist           = cfg_entry;
+  blacklist.tag       = 'blacklist';
+  blacklist.name      = 'Blacklist';
+  blacklist.strtype   = 's';
+  blacklist.num       = [0 Inf];
+  blacklist.val       = {''};
+  blacklist.help      = {'Keywords to exclude files, e.g., "acq-lowres". ' ''};
 
-  % reqlist 
-  reqlist                = cfg_entry;
-  reqlist.tag            = 'reqlist';
-  reqlist.name           = 'Path selector'; % (EXPERT)';
-  reqlist.strtype        = 's';
-  reqlist.num            = [0 Inf];
-  %reqlist.hidden         = expert<1; % needed if no BIDS
-  reqlist.val            = {[filesep 'anat' filesep]};
-  reqlist.help           = {'Enter strings that have to be in the path to force on specific directories, eg. with anatomical data. ' ''};
+  reqlist             = cfg_entry;
+  reqlist.tag         = 'reqlist';
+  reqlist.name        = 'Path selector';
+  reqlist.strtype     = 's';
+  reqlist.num         = [0 Inf];
+  reqlist.val         = {[filesep 'anat' filesep]};
+  reqlist.help        = {'Keywords required in the path, e.g., the BIDS anat directory. ' ''};
 
-  % resolution limitation (EXPERT) 
-  reslim                 = cfg_entry;
-  reslim.tag             = 'reslim';
-  reslim.name            = 'Resolution limitation (EXPERT)';
-  reslim.strtype         = 'r';
-  reslim.num             = [1 3];
-  reslim.val             = {[2 3 8]}; 
-  reslim.hidden          = expert<1; 
-  reslim.help            = {
-   ['The first value specify the standard deviation from the median voxel volume to remove scans with lower values. ' ...
-    'It avoids to include low resolution scans if high resolution data is available. ']
-   ['The second value describes the lower limit of inslice resolution ' ...
-    '(at least one dimension should have higher resolution) whereas the ' ...
-    'second value defines the lower limit of slice thickness (worst resolution limit). ']
-   ['E.g., for [1 2 8] a resolution of [ 0.6 0.6 4] or [ 2  2  8] is ok but not' ...
-    '[0.5 0.5 10] (too thick slices) or [ 3  3  3] (to low slice resolution). ']
-    'Keep in mind that there is also a general limitation to high resolution data within this subject. ' 
-    }; 
- 
+  reslim              = cfg_entry;
+  reslim.tag          = 'reslim';
+  reslim.name         = 'Resolution limits';
+  reslim.strtype      = 'r';
+  reslim.num          = [1 3];
+  reslim.val          = {[2 3 8]}; 
+  reslim.hidden       = expert<1; 
+  reslim.help         = {
+   ['Remove scans of a session with (1) a voxel volume larger than the median plus the given number of standard deviations, ' ...
+    '(2) no in-plane resolution below the second value (mm), or (3) a slice thickness above the third value (mm). '] 
+    ''}; 
 
-  % main field
-  limits           = cfg_exbranch;
-  limits.tag       = 'limits';
-  limits.name      = 'Use selectors';
-  limits.val       = {seplist,blacklist,reqlist,reslim,filelim};
-  limits.help      = {'Parameters to control the selection of input files. '}; 
+  filelim             = cfg_entry;
+  filelim.tag         = 'filelim';
+  filelim.name        = 'Scan/session limit';
+  filelim.strtype     = 'n';
+  filelim.num         = [1 1];
+  filelim.val         = {inf}; 
+  filelim.hidden      = expert<1; 
+  filelim.help        = {'Maximum number of scans per session and sessions per subject (for quick tests). ' ''}; 
   
-  nolimits         = cfg_exbranch;
-  nolimits.tag     = 'nolimits';
-  nolimits.name    = 'No selectors';
+  limits              = cfg_exbranch;
+  limits.tag          = 'limits';
+  limits.name         = 'Use selectors';
+  limits.val          = {reqlist,seplist,blacklist,reslim,filelim};
+  limits.help         = {'Parameters to control the selection of input files. ' ''}; 
+  
+  nolimits            = cfg_exbranch;
+  nolimits.tag        = 'nolimits';
+  nolimits.name       = 'No selectors';
+  nolimits.val        = {};
+  nolimits.help       = {'Average all files of a session. ' ''}; 
 
-  datasel          = cfg_choice; 
-  datasel.tag      = 'limits';
-  datasel.name     = 'Data selectors';
-  datasel.values   = {nolimits limits};
-  datasel.val      = {limits}; 
+  datasel             = cfg_choice; 
+  datasel.tag         = 'limits';
+  datasel.name        = 'Data selectors';
+  datasel.values      = {nolimits limits};
+  datasel.val         = {limits}; 
+  datasel.help        = {'Select files by keywords. ' ''}; 
 
 
   % processing options
   % -----------------------------------------------------------------------
+  avgmethod           = cfg_menu;
+  avgmethod.tag       = 'avgmethod';
+  avgmethod.name      = 'Averaging method';
+  avgmethod.labels    = {'SPM longitudinal','CAT longitudinal','CAT average','all'}; 
+  avgmethod.values    = {1,2,3,[1 2 3]};
+  avgmethod.val       = {3}; 
+  avgmethod.hidden    = expert<1;
+  avgmethod.help      = {
+    'Rigid averaging method. The results are written side by side with the method as filename prefix (SPMlong_, CATlong_, CATavg_). The CAT average processes the scans one by one (constant memory) with bias correction and intensity normalization by the segmentation of the average and writes into the common MNI grid. '
+    ''};
 
-  % intensity normalization bias correction (EXPERT)
-  bias                  = cfg_menu;
-  bias.tag              = 'bias';
-  bias.name             = 'Bias correction'; % intensity normalization is done by the the long pipeline anyway
-  bias.labels           = {'no','yes'}; 
-  bias.values           = {0 2};
-  bias.val              = {2}; 
-  bias.help             = {'Use soft bias correction. '};
+  sanlm               = cfg_menu;
+  sanlm.tag           = 'sanlm';
+  sanlm.name          = 'SANLM denoising'; 
+  sanlm.labels        = {'no','yes'};
+  sanlm.values        = {0 1};
+  sanlm.val           = {0}; 
+  sanlm.hidden        = expert<1;
+  sanlm.help          = {'Denoising of each scan in its original voxel space. The strength is reduced for more scans. ' ''};
 
-  % denoising
-  sanlm                 = cfg_menu;
-  sanlm.tag             = 'sanlm';
-  sanlm.name            = 'Spatial Non Local Means (SANLM) denoising'; 
-  sanlm.labels          = {'no','yes'};
-  sanlm.values          = {0 1};
-  sanlm.val             = {1}; 
-  sanlm.help            = {'Use SANLM denoising filter before reslicing. The amount of denoising is reduce with growing number of scans. ' ''};
+  mnialign            = cfg_menu;
+  mnialign.tag        = 'mnialign';
+  mnialign.name       = 'Rigid MNI alignment'; 
+  mnialign.labels     = {'no','yes'};
+  mnialign.values     = {0 1};
+  mnialign.val        = {1}; 
+  mnialign.hidden     = expert<1; 
+  mnialign.help       = {'Rigid alignment of each scan to MNI space by its header (without interpolation) to obtain all results in a common space. ' ''};
 
-  % sharpen (EXPERT - this is experimental)
-  sharpen               = cfg_menu;
-  sharpen.tag           = 'sharpen';
-  sharpen.name          = 'Sharpening in case of resampling'; 
-  if expert > 1
-    sharpen.labels        = {'no','light','strong','heavy','insane'};
-    sharpen.values        = {0 1 2 4 8};
-  else
-    sharpen.labels        = {'no','light','strong'};
-    sharpen.values        = {0 1 2};
-  end
-  sharpen.val           = {1}; 
-  %sharpen.hidden        = expert<1; % we hide as this is connected to the resolution ... however, in ds000239-TRT-GE3 sharpening is an issue before
-  sharpen.help          = {'Apply sharpening filter before averaging to improve appearance of edges. Switch off the sharpening if data was alreay enhanced before and shows artifacts close to strong boundaries. ' ''};
+  res                 = cfg_entry;
+  res.tag             = 'res';
+  res.name            = 'Spatial resolution (CAT)';
+  res.strtype         = 'r'; 
+  res.num             = [1 1];
+  res.val             = {0}; 
+  res.hidden          = expert<1; 
+  res.help            = {'Output resolution of the CAT longitudinal average (0 - native). ' ''};
 
-  % resolution 
-  res                   = cfg_entry;
-  res.tag               = 'res';
-  res.name              = 'Spatial resolution';
-  res.strtype           = 'r'; 
-  res.num               = [1 1];
-  res.val               = {0}; 
-  res.help              = {
-   ['Output resolution of the average file. The default "0" uses the minimum resolution per subject/session. ' ...
-    'Additional interpolation is only useful in case of many high-quality images, e.g., 3 rescans with 1 mm (or .8 mm) could be interpolated to .8 mm (resp. .6 mm). ' ...
-    'However, the improvement of resolution is quite limited even you have 20-40 scans of the same subject and the result will be blurry. ' ]
-    ''
-    };
+  sharpen             = cfg_menu;
+  sharpen.tag         = 'sharpen';
+  sharpen.name        = 'Sharpening (CAT)'; 
+  sharpen.labels      = {'no','light','strong'};
+  sharpen.values      = {0 1 2};
+  sharpen.val         = {0}; 
+  sharpen.hidden      = expert<1; 
+  sharpen.help        = {'Sharpening of the CAT longitudinal average. ' ''};
 
-  % Trimming option for CAT (one might need the full head)
-  reduce                = cfg_menu;
-  reduce.name           = 'Reduce Bounding Box';
-  reduce.tag            = 'reduce';
-  reduce.labels         = {'Yes','No'};
-  reduce.values         = {1,0};
-  reduce.val            = {1};
-  reduce.hidden         = expert<1;
-  reduce.help           = {
-    'Reduce bounding box at final resolution level because usually there is a lot of air around the head after registration of multiple scans. This helps to save memory and time for later use of these registered images.'
-    ''
-    'Please note that this option can only be used for rigid registration and will be disabled for non-linear registration.'
-  };
+  mnigrid             = cfg_menu;
+  mnigrid.tag         = 'mnigrid';
+  mnigrid.name        = 'Common MNI grid'; 
+  mnigrid.labels      = {'no','yes'};
+  mnigrid.values      = {0 1};
+  mnigrid.val         = {1}; 
+  mnigrid.hidden      = expert<1;
+  mnigrid.help        = {'Reslice the SPM/CAT averages into a common MNI grid (bounding box and voxel size) to obtain identical grids of all methods and subjects. Otherwise, the averages keep the (oblique) grid of the method. ' ''};
 
-  % Non-linear option for SPM
+  bb                  = cfg_entry;
+  bb.tag              = 'bb';
+  bb.name             = 'Bounding box (MNI grid)';
+  bb.strtype          = 'r'; 
+  bb.num              = [2 3];
+  bb.val              = {[-90 -126 -72; 90 90 108]}; 
+  bb.hidden           = expert<1; 
+  bb.help             = {'Bounding box of the common MNI grid in mm (default: SPM TPM box with the head). ' ''};
 
-  % MNI alignment and coregistration of separated scans
+  vox                 = cfg_entry;
+  vox.tag             = 'vox';
+  vox.name            = 'Voxel size (MNI grid)';
+  vox.strtype         = 'r'; 
+  vox.num             = [1 1];
+  vox.val             = {0}; 
+  vox.help            = {
+    'Isotropic voxel size of the common MNI grid in mm, the same for all sessions of a subject. '
+    '  >0 - given voxel size'
+    '   0 - automatic: 20% percentile of the input resolutions of the subject (isotropic equivalents of the scans)'
+    '  -1 - automatic with a resolution gain by the number of scans (test)'
+    ''};
 
-  % average method selector 1 - anyavg, 2 - spm/cat long, 3 - SPM-long
-  avgmethod              = cfg_menu;
-  avgmethod.tag          = 'avgmethod';
-  avgmethod.name         = 'Average method (EXPERT)';
-  avgmethod.labels       = {'SPMavg','CATavg','savg'}; 
-  avgmethod.values       = {3,2,1};
-  avgmethod.val          = {2}; 
-  avgmethod.hidden       = expert<1; 
-  avgmethod.help         = {
-    'Select averaging method: '
-    '  SPMavg - SPM longitudinal registration (rigid)'
-    '  CATavg - CAT longitudinal registration (rigid)'
-    '  savg   - SPM (co)registration in MNI space (rigid)'
-    };
+  nproc               = cfg_entry;
+  nproc.tag           = 'nproc';
+  nproc.name          = 'Split job into separate processes';
+  nproc.strtype       = 'w';
+  nproc.num           = [1 1];
+  nproc.val           = {numcores};
+  nproc.hidden        = numcores <= 1 || isdeployed;
+  nproc.help          = {'Number of parallel processes (subject-wise, 0 - none), also the total number with the parallel processing of the sessions. ' ''};
 
-  % opts field
-  opts             = cfg_exbranch;
-  opts.tag         = 'opts';
-  opts.name        = 'Options';
-  opts.val         = {bias,sanlm,sharpen,reduce,res,avgmethod};
-  opts.help        = {'Processing parameters'}; 
+  avgweighting        = cfg_menu;
+  avgweighting.tag    = 'avgweighting';
+  avgweighting.name   = 'Weighting (CATavg)';
+  avgweighting.labels = {'equal','noise','noise + local differences','old version (local differences)','residual variance + outliers'};
+  avgweighting.values = {0 1 2 3 4};
+  avgweighting.val    = {2};
+  avgweighting.hidden = expert<1;
+  avgweighting.help   = {'Weighting of the bias corrected and intensity normalized scans in the CATavg average (session and subject level): equal (simple average), noise (global weights by the noise), noise + local differences (down-weighting of regions with untypical differences to the other scans, e.g. artefacts), old version (weighting of cat_vol_savg before 2026-12), or residual variance with outlier weights. ' ''};
+
+  sesparallel         = cfg_menu;
+  sesparallel.tag     = 'sesparallel';
+  sesparallel.name    = 'Parallelize sessions';
+  sesparallel.labels  = {'no','yes'};
+  sesparallel.values  = {0 1};
+  sesparallel.val     = {0};
+  sesparallel.hidden  = true; % numcores <= 1 || isdeployed;
+  sesparallel.help    = {'Process the sessions of all subjects in parallel before the subject averages (both with the given number of processes). ' ''};
+
+  lazy                = cfg_menu;
+  lazy.tag            = 'lazy';
+  lazy.name           = 'Lazy processing';
+  lazy.labels         = {'no','yes'};
+  lazy.values         = {0 1};
+  lazy.val            = {0};
+  lazy.help           = {'Skip sessions and subjects with existing results. ' ''};
+
+  opts                = cfg_exbranch;
+  opts.tag            = 'opts';
+  opts.name           = 'Options';
+  opts.val            = {avgmethod,sanlm,mnialign,res,sharpen,mnigrid,bb,vox,avgweighting,nproc,sesparallel,lazy};
+  opts.help           = {'Processing parameters. ' ''}; 
   
 
-  % Output options:
+  % output options
   % -----------------------------------------------------------------------
+  BIDSdir             = cfg_entry;
+  BIDSdir.tag         = 'BIDSdir';
+  BIDSdir.name        = 'Output directory';
+  BIDSdir.strtype     = 's'; 
+  BIDSdir.num         = [0 inf];
+  BIDSdir.val         = {['derivatives' filesep 'catavg']}; 
+  BIDSdir.help        = {
+   ['Output directory. For BIDS data, it is created in the main BIDS directory, e.g., ' ...
+    'derivatives/catavg/sub-01/ses-1/anat/SPMlong_sub-01_ses-1_run-avg_T1w.nii for the session average and ' ...
+    'derivatives/catavg/sub-01/ses-avg/anat/SPMlong_sub-01_ses-avg_T1w.nii for the subject average. ' ...
+    'Otherwise, it is created in the input directory. ']
+    ''};
 
-  % cleanup temporary files (EXPERT - normal people are not expected to need the resliced files)
-  cleanup                 = cfg_menu;
-  cleanup.tag             = 'cleanup';
-  cleanup.name            = 'Remove temporary files (EXPERT)'; 
-  cleanup.labels          = {'no','yes'}; 
-  cleanup.values          = {0,1};
-  cleanup.val             = {1}; 
-  cleanup.hidden          = expert<1; 
-  cleanup.help            = {'Remove temporary files from processing. ' ''}; 
-  
-  % udpate of default fields
-  prefix.val              = {''}; 
-  prefix.hidden           = expert<2; % automatic defined .. need further implementation and test
-  prefix.help             = {'Filename prefix of the results. ' ''}; 
+  prefix.val          = {''}; 
+  prefix.hidden       = expert<2; 
+  prefix.help         = {'Filename prefix of the results (after the method prefix). ' ''}; 
 
-  suffix                  = prefix;
-  suffix.tag              = 'suffix';
-  suffix.name             = 'Filename suffix';
-  suffix.help             = {'Filename suffix of the results. ' ''}; 
-  
-  BIDSdir                 = cfg_entry;
-  BIDSdir.tag             = 'BIDSdir';
-  BIDSdir.name            = 'Output directory';
-  BIDSdir.strtype         = 's'; 
-  BIDSdir.num             = [0 inf];
-  BIDSdir.val             = {['derivatives' filesep 'catavg'];}; 
-  BIDSdir.help            = {
-   ['Output directory. For BIDS data, the directory is created in the main BIDS directory, ' ...
-    'e.g., derivatives/catavg/sub-01/ses-1/anat/sub-01_ses-1_run-avg_T1w.nii for the average of the rescans of a session and ' ...
-    'derivatives/catavg/sub-01/ses-avg/anat/sub-01_ses-avg_T1w.nii for the average of all sessions. ' ...
-    'BIDS entities that differ between the averaged files (e.g., acq-*) are removed. ' ...
-    'Otherwise, the directory is created relative to the input directory. ']
-    ''
-    };
+  suffix              = prefix;
+  suffix.tag          = 'suffix';
+  suffix.name         = 'Filename suffix';
+  suffix.help         = {'Filename suffix of the results. ' ''}; 
 
-  verb.tag             = 'verb';
-  verb.name            = 'Verbose output'; 
-  verb.labels          = {'no','yes','yes (details)'}; 
-  verb.values          = {0,1,2};
-  verb.val             = {1}; 
-  verb.hidden          = false; 
-  verb.help            = {'Be verbose and print processing details. ' ''}; 
+  cleanup             = cfg_menu;
+  cleanup.tag         = 'cleanup';
+  cleanup.name        = 'Remove temporary files'; 
+  cleanup.labels      = {'no','yes'}; 
+  cleanup.values      = {0,1};
+  cleanup.val         = {1}; 
+  cleanup.hidden      = expert<1; 
+  cleanup.help        = {'Remove the temporary (preprocessed) scans. ' ''}; 
+
+  verb.labels         = {'no','yes','yes (details)'}; 
+  verb.values         = {0,1,2};
+  verb.val            = {1}; 
+  verb.hidden         = expert<1;
+  verb.help           = {'Be verbose. ' ''}; 
   
-  % opts field
+  def                 = cfg_menu;
+  def.tag             = 'def';
+  def.name            = 'Deformations (CATavg)';
+  def.labels          = {'no','yes (average > scan)','yes (both directions)'};
+  def.values          = {0 1 2};
+  def.val             = {0};
+  def.hidden          = expert<1; 
+  def.help            = {'Write for each scan the deformation between the final CATavg average and the raw scan (y_CATavg_*, and inverse iy_CATavg_*), and a table with the transformations of all scans. ' ''};
+
+  rimg                = cfg_menu;
+  rimg.tag            = 'rimg';
+  rimg.name           = 'Scans in average space (CATavg)';
+  rimg.labels         = {'no','yes'};
+  rimg.values         = {0 1};
+  rimg.val            = {0};
+  rimg.hidden         = expert<1; 
+  rimg.help           = {'Write each scan resampled into the space of the final CATavg average (rCATavg_*, raw intensities). ' ''};
+
   output              = cfg_exbranch;
   output.tag          = 'output';
   output.name         = 'Output';
-  output.val          = {BIDSdir,prefix,suffix,verb,cleanup};
-  output.help         = {'Output parameters'}; 
+  output.val          = {BIDSdir,prefix,suffix,verb,cleanup,def,rimg};
+  output.help         = {'Output parameters. ' ''}; 
   
-  % main field
   savg                = cfg_exbranch;
   savg.tag            = 'savg';
   savg.name           = 'Rescan average';
@@ -549,21 +579,11 @@ function savg = conf_vol_savg(prefix,verb,expert)
   savg.prog           = @cat_vol_savg;
   savg.vout           = @vout_vol_savg;
   savg.help           = {
-    ['Creation of a subject- and session-wise average image to improve SNR. ' ...
-     'The batch considers BIDS and allows the selection of the subject directories (sub-*). ' ...
-     'It looks for session-directories (ses-*) and the anatomical data (anat directory). ' ...
-     'The protocols are handled by the "Data separation list" and unwanted files can be excluded by the "Blacklist". ']
-     ''
-    ['If the selected files are irgnored then the selection criterias are maybe to strong. ' ...
-     'Clearing of the "Data separation list" can help as it is used to look for specific string like T1w.']
-     ''
-    ['It is assumed that rescans are within the same ses-*/anat/ directory (e.g. specified by a run-* entry). ' ...
-     'Otherwise, it is possible to define "Subjects" with "Session files" or "Subject files" directly.']     
-     ''
-    ['The processing includes a quick bias-correction and denoising before the data is averaged per session. ' ...
-     'In the case of many high-quality rescans, it is also possible to slightly increase the output resolution. ' ...
-     'Moreover, a subject average of the session average is created in an additional ses-avg directory. ']
-     ''};
+   ['Rigid average of the rescans of each session and of the session averages of each subject (ses-avg), e.g., ' ...
+    'to improve the SNR and to reduce motion artifacts for test-retest studies. ' ...
+    'All scans are rigidly aligned to MNI space and optionally denoised in their original voxel space before averaging. ' ...
+    'For BIDS data, select the subject directories (sub-*). ']
+    ''};
 return
 %_______________________________________________________________________
 function mp2rage = conf_vol_mp2rage(prefix,verb,expert)
@@ -835,7 +855,7 @@ function imcalc = conf_vol_imcalc(prefix)
   imcalc.name       = 'Multi-subject Image Calculator';
 return
 %_______________________________________________________________________
-function segment = cat_spm_segment(expert)
+function segment = cat_spm_segment(expert,numcores)
   if ~exist('expert','var'), expert = 1; end
 %% get original SPM imcalc function 
   if exist('spm_cfg_preproc8','file')
@@ -844,15 +864,7 @@ function segment = cat_spm_segment(expert)
     segment = cat_spm_cfg_preproc8; % interanl backup 20261203
   end
 
-  % parallel processes (as nproc of the CAT segmentation, but at most 4, 
-  % as the DTI and rs-fMRI preprocessing need more memory)
-  try
-    numcores = min(4,max(cat_get_defaults('extopts.nproc'),1)); 
-    if ispc, numcores = max(1,round(numcores/2)); end
-  catch
-    numcores = 0; 
-  end
-  if numcores == 1 || isdeployed, numcores = 0; end
+  
   nproc            = cfg_entry;
   nproc.tag        = 'nproc';
   nproc.name       = 'Split job into separate processes';

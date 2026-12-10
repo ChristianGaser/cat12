@@ -126,11 +126,7 @@ for i=1:numel(Nii)
     dm = [size(Nii(i).dat) 1];
     d  = max(d, dm(1:3));
 end
-if isores<0
-  d = -isores;
-else
-  d = min(d);
-end
+d = min(d);
 
 % Specify highest resolution data
 %-----------------------------------------------------------------------
@@ -168,35 +164,38 @@ end
 %nscan = numel(pyramid(1).img);
 %prec  = prec*(nscan-1)/nscan;
 
-% Stuff for figuring out the orientation, dimensions etc of the highest resolution template
+%% Stuff for figuring out the orientation, dimensions etc of the highest resolution template
 %-----------------------------------------------------------------------
-Mat0 = cat(3,pyramid(1).img.mat);
-if isores ~= 0   
-  %% RD20220217: use best resolution and create an isotropic output 
-  mati      = spm_imatrix(Mat0); 
-  vx_vol    = mati(7:9); 
-  switch isores
-    case 1
-      vx_vol = min(vx_vol); 
-    case 2 % need at least something like 2 mm
-      vx_vol = min(1.5,max(vx_vol));
-    case 3 
-      % optimal - keep the volume similar but move it a bit torwards one
-      %   eg. 1.0x1.0x3.0 > 1.2, 0.5x0.5x1.0 > 0.7
-      vx_vol  = floor( (prod(abs(vx_vol)).^(1/3) ).^0.5  * 10 ) / 10;
-    otherwise
-      vx_vol  = repmat(-isores,1,3);
-  end
-  cdim      = mati(7:9) ./ vx_vol; 
-  mati(7:9) = vx_vol; 
-  Mat0      = spm_matrix(mati); 
-else
-  cdim      = [1 1 1];
-end
-dims = zeros(numel(Nii),3);
+dims = zeros(numel(Nii),3); Mat0 = cat(3,pyramid(1).img.mat);
 for i=1:size(dims,1)
+    if isores ~= 0   
+      %% RD20220217: use best resolution and create an isotropic output 
+      mati      = spm_imatrix(Mat0(:,:,i));
+      vx_vol    = abs(mati(7:9)); % zooms are negative for mirrored (det<0) images (RD20261116)
+      switch isores
+        case 1
+          vx_vol = min(vx_vol); 
+        case 2 % need at least something like 2 mm
+          vx_vol = min(1.5,max(vx_vol));
+        case 3 
+          % optimal - keep the volume similar but move it a bit torwards one
+          %   eg. 1.0x1.0x3.0 > 1.2, 0.5x0.5x1.0 > 0.7
+          vx_vol  = floor( (prod(abs(vx_vol)).^(1/3) ).^0.5  * 10 ) / 10;
+        otherwise
+          vx_vol  = abs(isores);
+      end
+      cdim      = abs( mati(7:9) ./ vx_vol );
+      % RD20261116: keep the sign of the zooms, otherwise the grid of mirrored
+      % images (det<0, e.g. LAS) is flipped around the origin and the average
+      % space lies next to the images (failed registration, NaN parameters)
+      mati(7:9) = sign(mati(7:9)) .* vx_vol;
+      Mat0(:,:,i) = spm_matrix(mati); 
+    else
+      cdim      = [1 1 1];
+    end
     dims(i,:) = round(Nii(i).dat.dim(1:3) .* cdim);
 end
+%%
 [pyramid(1).mat,pyramid(1).d] = compute_avg_mat(Mat0,dims);
 pyramid(1).sc   = abs(det(pyramid(1).mat(1:3,1:3)));
 pyramid(1).prec = prec;
@@ -353,14 +352,16 @@ for level=nlevels:-1:1 % Loop over resolutions, starting with the lowest
                 fprintf('Reduce bounding box for final resolution level.\n');
                 
                 % intensity normalization using 99% of data (to ignore outliers)
-                [msk,hth] = cat_stat_histth(smooth3(mu),0.99,0); 
+                [msk,hth] = cat_stat_histth(smooth3(mu),0.999,0); 
                 msk = (msk - hth(1)) ./ abs(diff(hth));
                 
                 % masking (borrowed from head-trimming)
-                msk = smooth3(msk)>0.05; 
-                msk = cat_vol_morph(msk,'do',2,vx_vol); 
+                msk = smooth3(msk)>0.05 / mean(vx_vol); 
+                if mean(vx_vol) < 1.5
+                  msk = cat_vol_morph(msk,'do',2,vx_vol); 
+                end
                 msk = cat_vol_morph(msk,'l',[10 0.1]); 
-                [~,redB] = cat_vol_resize(mu,'reduceBrain',vx_vol,2,msk); 
+                [~,redB] = cat_vol_resize(mu,'reduceBrain',vx_vol,5,msk); 
                 
                 % correct mat information and dimensions
                 mati  = spm_imatrix(pyramid(level).mat); matio = mati; 
@@ -783,7 +784,7 @@ for level=nlevels:-1:1 % Loop over resolutions, starting with the lowest
                     gra         = gra*prec(i);
 
                     gra         = gra + spm_diffeo('vel2mom',param(i).v0,[vx w_settings(i,:)*sc]);
-                    param(i).v0 = param(i).v0 - spm_diffeo('fmg',Hess, gra, [vx w_settings(i,:)*sc 2 2]); % Gauss-Newton
+                    param(i).v0 = param(i).v0 - fmg_solve(Hess, gra, [vx w_settings(i,:)*sc 2 2]); % Gauss-Newton
 
                     clear Hess gra
                 end
@@ -1363,6 +1364,37 @@ end
 
 for i=1:numel(img)
     ss(i) = ss(i)/nvox(i)*numel(img(i).f);
+end
+return;
+%_______________________________________________________________________
+
+%_______________________________________________________________________
+function v = fmg_solve(H,g,prm)
+% RD20261117: the full multigrid solver spm_diffeo('fmg') can diverge with the
+% circulant boundary for some grids and regularisations (e.g. [7 9 8],
+% [14 17 14] or [27 33 28] with w = [0 10 800 200 800]) and returns NaN or
+% huge finite values that result in a failed registration (NaN parameters).
+% -> check the relative residual of (A+H)v = g and solve the same system with
+% the conjugate gradient solver if fmg failed (or is worse than v = 0).
+v = spm_diffeo('fmg',H,g,prm);
+if all(isfinite(v(:)))
+    r = spm_diffeo('vel2mom',v,prm(1:8)) - g;
+    r(:,:,:,1) = r(:,:,:,1) + H(:,:,:,1).*v(:,:,:,1) + H(:,:,:,4).*v(:,:,:,2) + H(:,:,:,5).*v(:,:,:,3);
+    r(:,:,:,2) = r(:,:,:,2) + H(:,:,:,4).*v(:,:,:,1) + H(:,:,:,2).*v(:,:,:,2) + H(:,:,:,6).*v(:,:,:,3);
+    r(:,:,:,3) = r(:,:,:,3) + H(:,:,:,5).*v(:,:,:,1) + H(:,:,:,6).*v(:,:,:,2) + H(:,:,:,3).*v(:,:,:,3);
+    rr = norm(double(r(:)))/max(eps,norm(double(g(:))));
+    if isfinite(rr) && rr <= 1, return; end
+end
+v = spm_diffeo('cgs',H,g,[prm(1:8) 1e-5 500]);
+persistent reported % report each grid only once per MATLAB session
+gs = mat2str(size(g,1:3));
+if ~any(strcmp(reported,gs))
+    fprintf('spm_diffeo(''fmg'') failed for grid %s, using ''cgs''.\n',gs);
+    reported = [reported {gs}];
+end
+if ~all(isfinite(v(:)))
+    warning('cat_vol_groupwise_ls:fmg','No finite velocity update for grid %s (skipped).',mat2str(size(g,1:3)));
+    v = zeros(size(g),'single');
 end
 return;
 %_______________________________________________________________________

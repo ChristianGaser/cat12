@@ -63,7 +63,7 @@ output = {};
 if job.write_avg,  output = [output, {'wavg'}]; end
 if job.write_rimg, output = [output, {'wimg'}]; end
 
-if isfield(job.reg,'nonlin')
+if isfield(job,'reg') && isfield(job.reg,'nonlin')
   if job.reg.nonlin.write_jac, output = [output, {'wjac'} ]; end
   if job.reg.nonlin.write_def, output = [output, {'wdef'} ]; end
 end
@@ -80,8 +80,9 @@ else
   reduce = job.reduce;
 end
 
+% RD20261208: no sharpening by default (original behavior, e.g. CAT long)
 if ~isfield(job,'sharpen')
-  sharpen = 2;
+  sharpen = 0;
 else
   sharpen = job.sharpen;
 end
@@ -105,7 +106,10 @@ end
 %             https://openneuro.org/datasets/ds006557/versions/1.0.0
 % RD202511: Moreover, this would also allow superinterpolation in case of 
 %           many rescans (similar timepoint)
+% RD20261208: only if an output resolution is given (isores~=0) to keep the
+%           original behavior of other calls (e.g. CAT long with isores=0)
 minres   = min([ 1.2 abs( isores(isores~=0) ) ]); % 
+if isores == 0, minres = inf; end
 vx_vol   = nan(numel(Nii),3); 
 tempimgs = cell(numel(Nii),1); 
 for vi = 1:numel(Nii)
