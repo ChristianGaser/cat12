@@ -524,20 +524,38 @@ function varargout = dereducev( Y , varargin )
     interp = varargin{2};
   end
 
-  [Rx,Ry,Rz]   = meshgrid(single(0.5 + 0.5/vx_red(2) : 1/vx_red(2) : sD(2)),...
-                          single(0.5 + 0.5/vx_red(1) : 1/vx_red(1) : sD(1)),...
-                          single(0.5 + 0.5/vx_red(3) : 1/vx_red(3) : sD(3)));
+  rx = single(0.5 + 0.5/vx_red(2) : 1/vx_red(2) : sD(2));
+  ry = single(0.5 + 0.5/vx_red(1) : 1/vx_red(1) : sD(1));
+  rz = single(0.5 + 0.5/vx_red(3) : 1/vx_red(3) : sD(3));
 
   for i = 1:numel(Y)  
     Y{i}(isnan(Y{i})) = 0; 
     if islogical(Y{i}) && any(vx_red>1)
-      varargout{i} = cat_vol_smooth3X(cat_vol_interp3f(single(Y{i}), Rx, Ry, Rz, interp), mean(vx_red) ) > 0.5;
+      varargout{i} = cat_vol_smooth3X(interpSlabs(single(Y{i}), rx, ry, rz, interp), mean(vx_red) ) > 0.5;
     else                                 
-      varargout{i} = cat_vol_interp3f(single(Y{i}), Rx, Ry, Rz, interp);
+      varargout{i} = interpSlabs(single(Y{i}), rx, ry, rz, interp);
     end
   end
 
   % ##### SMOOTH ####
+end
+% ======================================================================   
+function Yo = interpSlabs(Y,rx,ry,rz,interp)
+%interpSlabs. cat_vol_interp3f at the meshgrid(rx,ry,rz) points in slabs
+%  of about 2^25 voxels to avoid three full-size coordinate grids (same
+%  result, as each output voxel only depends on its own coordinate).
+  nz = max(1,floor(2^25 / max(1,numel(rx)*numel(ry))));
+  if nz >= numel(rz)
+    [Rx,Ry,Rz] = meshgrid(rx,ry,rz);
+    Yo = cat_vol_interp3f(Y, Rx, Ry, Rz, interp);
+  else
+    Yo = zeros(numel(ry),numel(rx),numel(rz),'single');
+    for z1 = 1:nz:numel(rz)
+      zs = z1:min(numel(rz),z1+nz-1);
+      [Rx,Ry,Rz] = meshgrid(rx,ry,rz(zs));
+      Yo(:,:,zs) = cat_vol_interp3f(Y, Rx, Ry, Rz, interp);
+    end
+  end
 end
 % ======================================================================   
 function varargout = reduceBrain(Y,varargin)

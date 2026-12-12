@@ -33,7 +33,7 @@ function Yg = cat_vol_grad(Ym,vx_vol,method,repNaN)
   Ym   = single(Ym); 
  
   % temporary replace NaNs by nearest values
-  if repNaN
+  if repNaN && any(isnan(Ym(:))) % without NaN the replacement changes nothing
     Ynan  = isnan(Ym); 
     [D,I] = cat_vbdist(single(~Ynan),cat_vol_morph(~Ynan,'d',1)); Ym(D<2) = Ym(I(D<2)); % replace nan
     clear D I; 
@@ -48,9 +48,14 @@ function Yg = cat_vol_grad(Ym,vx_vol,method,repNaN)
  
   % averaging 
   switch method
-    case 0, Yg = gx./vx_vol(1) + gy./vx_vol(2) + gz./vx_vol(3);                       % simple sum
-    case 1, Yg = abs(gx./vx_vol(1)) + abs(gy./vx_vol(2)) + abs(gz./vx_vol(3));        % absolute sum
-    case 2, Yg = ((gx/vx_vol(1)).^2 + (gy/vx_vol(2)).^2 + (gz/vx_vol(3)).^2).^(0.5);  % gradient length
+    % (term-wise in the same order to limit full-size temporaries)
+    case 0                                                    % simple sum
+      Yg = gx./vx_vol(1); clear gx; Yg = Yg + gy./vx_vol(2); clear gy; Yg = Yg + gz./vx_vol(3); clear gz; 
+    case 1                                                    % absolute sum
+      Yg = abs(gx./vx_vol(1)); clear gx; Yg = Yg + abs(gy./vx_vol(2)); clear gy; Yg = Yg + abs(gz./vx_vol(3)); clear gz;
+    case 2                                                    % gradient length
+      Yg = (gx/vx_vol(1)).^2; clear gx; Yg = Yg + (gy/vx_vol(2)).^2; clear gy; Yg = Yg + (gz/vx_vol(3)).^2; clear gz; 
+      Yg = Yg.^(0.5); 
   end
   
   Yg  = cat_vol_resize(Yg, 'dereduceBrain', BB); 

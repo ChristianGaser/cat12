@@ -267,7 +267,7 @@ function sigY = cat_vol_ornlm_noise(Y,Ym)
 % local 3x3x3 mean (var = 26/27 sigma^2; Rician ~ Gaussian at high SNR)
 % in the homogeneous dominant tissue of the bias corrected image Ym.
   Ys = smooth3(Ym,'gaussian',5,1.5);
-  Yg = cat_vol_grad(Ys) ./ max(eps,Ys);
+  Yg = cat_vol_grad(Ys); Yg = Yg ./ max(eps,Ys);
   Yh = Yg < .15 & abs(Ys - 1) < .1 & cat_vol_morph(Y~=0,'e',2);
   Yh = cat_vol_morph(cat_vol_morph(Yh,'c'),'e',1);
   r  = Y - smooth3(Y,'box',3); r = double(r(Yh));
@@ -294,7 +294,9 @@ function [Y,V] = cat_vol_ornlm_load(P)
   Vi = spm_vol(P);
   Y  = zeros([Vi(1).dim numel(Vi)],'single');
   for vi = 1:numel(Vi)
-    Y(:,:,:,vi) = single(spm_read_vols(Vi(vi)));
+    for p = 1:Vi(vi).dim(3) % plane-wise as single (same values as spm_read_vols)
+      Y(:,:,p,vi) = single(spm_slice_vol(Vi(vi),spm_matrix([0 0 p]),Vi(vi).dim(1:2),0));
+    end
   end
   V = Vi(1);
   if gz, delete(P); rmdir(tdir); end
