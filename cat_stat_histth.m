@@ -99,11 +99,25 @@ function varargout = cat_stat_histth(src,percent,opt)
 
   % histogram
   % use adaptive number of bins to 
-  hsrc = zeros(1,opt.hbins); hbins = opt.hbins;
+  % The number of bins is doubled while the histogram is sparse. Only the
+  % occupied bins are required for this test, which are the same for the 
+  % distinct values (same minimum and maximum and therefore the same edges), 
+  % so further full histograms are only estimated for the final bins 
+  % (e.g. 2 vs. 12 full histograms for integer data of 0.25 mm). 
+  srcf = src(~isinf(src(:)) & ~isnan(src(:)) & src(:)<3.4027e+38 & src(:)>-3.4027e+38); 
+  srcu = []; hsrc = zeros(1,opt.hbins); hbins = opt.hbins; hbinsf = hbins; 
   while (hbins == opt.hbins) || (sum(hsrc>0)/numel(hsrc)<0.3 && hbins<intmax/10 && numel(src)/hbins>2^4)
-    [hsrc,hval] = hist(src(~isinf(src(:)) & ~isnan(src(:)) & src(:)<3.4027e+38 & src(:)>-3.4027e+38),hbins);
-    hbins = hbins*2; 
+    if hbins == opt.hbins
+      [hsrc,hval] = hist(srcf,hbins);
+    else
+      if isempty(srcu), srcu = distinctValues(srcf); end
+      hsrc = hist(srcu,hbins); 
+    end
+    hbinsf = hbins; 
+    hbins  = hbins*2; 
   end
+  if hbinsf ~= opt.hbins, [hsrc,hval] = hist(srcf,hbinsf); end
+  clear srcu srcf; 
   hp = cumsum(hsrc)./sum(hsrc); 
 
   
@@ -185,4 +199,20 @@ function varargout = cat_stat_histth(src,percent,opt)
   
   if nargout>=1, varargout{1} = src; end
   if nargout>=2, varargout{2} = ths; end
+end
+%=======================================================================
+function u = distinctValues(x)
+%distinctValues. Sorted distinct values of the vector x (as unique(x)),
+%  for integer values in a limited range by a presence vector (much faster
+%  than the sorting of unique for large images).
+  if ~isempty(x) && all(x == round(x)) 
+    mn = min(x); mx = max(x); 
+    if double(mx) - double(mn) < 2^24 && max(abs(double([mn mx]))) < 2^24
+      pr = false(double(mx - mn) + 1,1); 
+      pr(double(x - mn) + 1) = true; 
+      u  = cast(find(pr) - 1,class(x)) + mn; 
+      return
+    end
+  end
+  u = unique(x);
 end
