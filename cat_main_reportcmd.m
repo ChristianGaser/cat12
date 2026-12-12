@@ -31,7 +31,7 @@ function cat_main_reportcmd(job,res,qa)
     floor(round(etime(clock,res.stime))/60),mod(round(etime(clock,res.stime)),60));
   
   % image quality (just use real to avoid some rare problems with irrational values that should not occur anymore)
-  cat_io_cprintf(color(QMC,real(qa.qualityratings.SIQR)), sprintf('Structural Image Quality Rating (SIQR):  %5.2f%% (%s)\n',...
+  cat_io_cprintf(color(QMC,real(qa.qualityratings.SIQR)), '%s', sprintf('Structural Image Quality Rating (SIQR):  %5.2f%% (%s)\n',...
     mark2rps(real(qa.qualityratings.SIQR)),mark2grad(real(qa.qualityratings.SIQR))));
   
   % processing quality
@@ -46,7 +46,7 @@ function cat_main_reportcmd(job,res,qa)
     else
       col = [0 0 0];
     end
-    cat_io_cprintf(col, sprintf('Relative gray matter volume (GMV/TIV):   %6.3f%% (%6.3f / %6.3f ml)\n',...
+    cat_io_cprintf(col, '%s', sprintf('Relative gray matter volume (GMV/TIV):   %6.3f%% (%6.3f / %6.3f ml)\n',...
       qa.subjectmeasures.vol_rel_CGW(2)*100 , qa.subjectmeasures.vol_abs_CGW(2) , qa.subjectmeasures.vol_TIV ));
     if isfield(qa.subjectmeasures,'dist_thickness')
       cat_io_cprintf(col, sprintf('Gray matter thickness (GMT):           %5.3f %s %4.3f mm\n',...
