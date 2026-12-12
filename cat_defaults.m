@@ -272,6 +272,8 @@ cat.extopts.thick_limit   = 6;   % upper limit for Tfs thickness measure (Freesu
 % visualisation, print, developing, and debugging options
 cat.extopts.colormap     = 'BCGWHw'; % {'BCGWHw','BCGWHn'} and matlab colormaps {'jet','gray','bone',...};
 cat.extopts.report.color = [];    % report color setting invert fontcolor if dark:  [] - use figure color; 0.95 - light gray; [0.1 0.15 0.2] - dark blue  
+cat.extopts.report.renderer = 1; % surface rendering in the report: 0 - OpenGL only; 1 - OpenGL or software; 2 - software (cat_surf_renderv);
+                                  % 3 - new low-memory report without OpenGL/Java (cat_main_reportfig2, CPU rendering of all panels)
 cat.extopts.verb         = 2;     % verbose output: 1 - default; 2 - details; 3 - write debugging files 
 cat.extopts.ignoreErrors = 1;     % catch errors:   0 - stop with error (default); 1 - catch preprocessing errors and proceed with next subject (requires MATLAB 2008 or higher); 
                                   %                 2 - catch preprocessing errors and try backup function if this also fails then proceed with the next subject (requires MATLAB 2008 or higher)

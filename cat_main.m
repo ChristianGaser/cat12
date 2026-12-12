@@ -1024,7 +1024,13 @@ if job.extopts.print
   str = cat_main_reportstr(job,res,qa);
   Yp0 = zeros(d,'single'); Yp0(indx,indy,indz) = single(Yp0b)/255*5; 
   if ~exist('Psurf','var'), Psurf = ''; end
-  cat_main_reportfig(Ymi,Yp0,Yl1,Psurf,job,qa,res,str);
+  if isfield(job.extopts,'report') && isfield(job.extopts.report,'renderer'), renderer = job.extopts.report.renderer;
+  else, renderer = cat_get_defaults('extopts.report.renderer'); end
+  if renderer == 3 % RD202612: low-memory report without OpenGL/Java
+    cat_main_reportfig2(Ymi,Yp0,Yl1,Psurf,job,qa,res,str);
+  else
+    cat_main_reportfig(Ymi,Yp0,Yl1,Psurf,job,qa,res,str);
+  end
 end
 
 % final command line report

@@ -203,7 +203,8 @@ function [Yth,S,P,res] = cat_surf_createCS4(V,V0,Ym,Yp0,Ya,YMF,Yb0,opt,job)
   %  In contrast to the old fill used in CS2, this pipeline requires stronger 
   %  filling as no spherical correction will remove tiny wormholes. 
   %  However, the filling is critical in closing small sucli!
-  [Yp0f,Ymf] = fillVentricle(Yp0,Ym,Ya,YMF,vx_vol,opt); %clear Ym YMF; 
+  [Yp0f,Ymf] = fillVentricle(Yp0,Ym,Ya,YMF,vx_vol,opt);
+  if ~debug, clear Yp0 Ym YMF Yb0; end % RD202612: not used later (masked copies, memory)
 
 
   % prepare file and directory names
@@ -228,15 +229,15 @@ function [Yth,S,P,res] = cat_surf_createCS4(V,V0,Ym,Yp0,Ya,YMF,Yb0,opt,job)
       case {'lh'}
         Ymfs   = Ymf  .* (Ya>0) .* Ynocerebrum .* (mod(Ya,2)==1); 
         Yp0fs  = Yp0f .* (Ya>0) .* Ynocerebrum .* (mod(Ya,2)==1); 
-        Yside  = single(mod(Ya,2)==1); 
+        Yside  = mod(Ya,2)==1;  % RD202612: logical (memory)
       case {'rh'}  
         Ymfs   = Ymf  .* (Ya>0) .* Ynocerebrum .* (mod(Ya,2)==0); 
         Yp0fs  = Yp0f .* (Ya>0) .* Ynocerebrum .* (mod(Ya,2)==0); 
-        Yside  = single(mod(Ya,2)==0);  
+        Yside  = mod(Ya,2)==0;  % RD202612: logical (memory)
       case {'cb'}
         Ymfs   = Ymf  .* (Ya>0) .* NS(Ya,opt.LAB.CB); 
         Yp0fs  = Yp0f .* (Ya>0) .* NS(Ya,opt.LAB.CB); 
-        Yside  = zeros(size(Yp0fs),'single'); 
+        Yside  = false(size(Yp0fs)); 
     end 
     
 

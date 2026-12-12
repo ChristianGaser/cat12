@@ -15,7 +15,7 @@ function S=cat_vol_smooth3X(S,s,filter)
   s = mean(s);
   S(isnan(S(:)) | isinf(-S(:)) | isinf(S(:)))=0;                                          % correct bad cases
   
-  SO=S;
+  if any(strcmp(filter,{'min','max'})), SO=S; end % only required for min/max
   if size(size(S),2) == 2
     slice = 1;
     S = repmat(S,1,1,2*s+1);
@@ -64,9 +64,22 @@ end
 function D=dereduceRes(D,sD,method)
   if ~exist('method','var'), method='linear'; end
   sD=sD/2+0.25;
-  [Rx,Ry,Rz] = meshgrid(single(0.75:0.5:sD(2)),single(0.75:0.5:sD(1)),single(0.75:0.5:sD(3)));
-  
-  D=cat_vol_interp3f(single(imgExp(D,0)),Rx,Ry,Rz,method);
+  rx = single(0.75:0.5:sD(2)); ry = single(0.75:0.5:sD(1)); rz = single(0.75:0.5:sD(3)); 
+  D  = single(imgExp(D,0)); 
+  % slab-wise to avoid three full-size coordinate grids (same result)
+  nz = max(1,floor(2^25 / max(1,numel(rx)*numel(ry))));
+  if nz >= numel(rz)
+    [Rx,Ry,Rz] = meshgrid(rx,ry,rz);
+    D = cat_vol_interp3f(D,Rx,Ry,Rz,method);
+  else
+    Do = zeros(numel(ry),numel(rx),numel(rz),'single');
+    for z1 = 1:nz:numel(rz)
+      zs = z1:min(numel(rz),z1+nz-1);
+      [Rx,Ry,Rz] = meshgrid(rx,ry,rz(zs));
+      Do(:,:,zs) = cat_vol_interp3f(D,Rx,Ry,Rz,method);
+    end
+    D = Do; 
+  end
 end
 function D2=imgExp(D,d)
   if nargin<2, d=1; end

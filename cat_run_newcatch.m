@@ -241,7 +241,15 @@ function cat_run_newcatch(job,tpm,subj)
     end
         
     % create mail report for serial processing
-    if ~isfield(job,'process_index') && feature('ShowFigureWindows')
+    % RD202612: the new report (renderer 3) only prints a hint without dialogs
+    if isfield(job.extopts,'report') && isfield(job.extopts.report,'renderer'), renderer = job.extopts.report.renderer;
+    else, try, renderer = cat_get_defaults('extopts.report.renderer'); catch, renderer = 1; end; end
+    if renderer == 3
+      cat_io_cprintf('err','%s',sprintf(['\nIf you need support, please send the files\n  %s\n  %s\n  %s\n' ...
+        'to vbmweb@gmail.com (no dialog in this report version).\n\n'], ...
+        fullfile(job.BIDS(subj).reportdir,['cat_' nam '.xml']),fullfile(job.BIDS(subj).reportdir,['catlog_' nam '.txt']), ...
+        fullfile(job.BIDS(subj).reportdir,['catreport_' nam '.pdf'])));
+    elseif ~isfield(job,'process_index') && feature('ShowFigureWindows')
       promptMessage = sprintf('Do you want to send error message?');
       button = questdlg(promptMessage, 'Error message', 'Yes', 'No', 'Yes');
       if strcmpi(button, 'Yes')

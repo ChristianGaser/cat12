@@ -82,7 +82,8 @@ if ~isfield(res,'spmpp')
   %  starting point of the refined CAT preprocessing.
   %  -------------------------------------------------------------------
   [Ysrc,Ycls,Yb,Yb0,job,res,T3th,stime2] = cat_main_updateSPM1639(Ysrc,P,Yy,tpm,job,res,stime,stime2);
-  
+  if ~debug, clear P; end % RD202612: SPM classes are not used later (memory)
+
   
   %% Check the previous preprocessing in debug mode ###
   %  -------------------------------------------------------------------
@@ -270,8 +271,9 @@ if ~isfield(res,'spmpp')
       Yy2(:,:,:,k1) = Yy(:,:,:,k1) .* Ybd + Yy2(:,:,:,k1) .* (1-Ybd);
       Yy2(:,:,:,k1) = cat_vol_approx(Yy2(:,:,:,k1),'nn',vx_vol,3); 
     end
-    Yy = Yy2; 
-    clear Yy2 trans1; 
+    Yy = Yy2;
+    clear Yy2 trans1;
+    if ~debug, clear Ybd; end % RD202612: memory
     if ~debug, fprintf('%5.0fs\n',etime(clock,stime)); end
   end
   
@@ -800,6 +802,7 @@ end
 %% update WMHs 
 %  ---------------------------------------------------------------------
 Ycls = cat_main_updateWMHs(Ym,Ycls,Yy,tpm,job,res,trans);
+if ~debug, clear Yy; end % RD202612: SPM deformation is not used later (memory, 3 full volumes)
   
 
 
@@ -825,7 +828,8 @@ if all( [job.output.surface>0  job.output.surface<9  ] ) || ...
   Yp0 = zeros(d,'single'); Yp0(indx,indy,indz) = single(Yp0b)*5/255; 
   Ym0 = zeros(d,'single'); Ym0(indx,indy,indz) = single(Yp0b)/255; 
   [Ymix,job,surf,stime] = cat_main_surf_preppara(Ym0,Yp0,job);
- 
+  if ~debug, clear Ym0; end % RD202612: memory
+
   %% default surface reconstruction 
   if debug, tic; end
   if job.extopts.SRP >= 20
@@ -882,7 +886,7 @@ if all( [job.output.surface>0  job.output.surface<9  ] ) || ...
       'Affine',res.Affine, 'surf',{surf}, 'inv_weighting', job.inv_weighting, ...
       'verb',job.extopts.verb, 'useprior',job.useprior), job);
   end
-  if debug, toc; end
+  if debug, toc; else, clear Ymix opt0; end % RD202612: memory
 
 
   
@@ -938,7 +942,7 @@ if job.output.ROI
     cat_io_addwarning([mfilename ':cat_main_roi'],'Error in cat_main_roi.',1,[1 1]);
   end
 end
-if ~debug, clear wYp0 wYcls wYv Yp0; end
+if ~debug, clear wYp0 wYcls wYv Yp0 trans; end % RD202612: trans (deformations) is not used after the ROI estimation
 
 
 
@@ -1074,7 +1078,13 @@ if job.extopts.print
   str = cat_main_reportstr(job,res,qa);
   Yp0 = zeros(d,'single'); Yp0(indx,indy,indz) = single(Yp0b)/255*5; 
   if ~exist('Psurf','var'), Psurf = ''; end
-  cat_main_reportfig(Ymi,Yp0,Yl1,Psurf,job,qa,res,str);
+  if isfield(job.extopts,'report') && isfield(job.extopts.report,'renderer'), renderer = job.extopts.report.renderer;
+  else, renderer = cat_get_defaults('extopts.report.renderer'); end
+  if renderer == 3 % RD202612: low-memory report without OpenGL/Java
+    cat_main_reportfig2(Ymi,Yp0,Yl1,Psurf,job,qa,res,str);
+  else
+    cat_main_reportfig(Ymi,Yp0,Yl1,Psurf,job,qa,res,str);
+  end
 end
 
 % final command line report

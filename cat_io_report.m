@@ -282,6 +282,23 @@ function cat_io_report(job,qa,subj,createerr)
   
   
  
+%% RD202612: new low-memory report without OpenGL/Java (cat_main_reportfig2),
+%  selected by the same parameter as the final report (report.renderer = 3)
+%  ---------------------------------------------------------------------
+  if isfield(job.extopts,'report') && isfield(job.extopts.report,'renderer'), renderer = job.extopts.report.renderer;
+  else, try, renderer = cat_get_defaults('extopts.report.renderer'); catch, renderer = 1; end; end
+  if renderer == 3
+    try
+      clear Ysrc;
+      if ~exist('str2','var'), str2 = []; end
+      cat_main_reportfig2('error',job,qa,subj,struct('VT0',VT0,'str',str,'str2',str2,'errtxt',{createerrtxt}));
+      warning on;
+      return
+    catch e
+      cat_io_cprintf('err','Error in cat_main_reportfig2 (%s) - use the old error report.\n',e.message);
+    end
+  end
+
 %% Figure
 %  ---------------------------------------------------------------------
   try

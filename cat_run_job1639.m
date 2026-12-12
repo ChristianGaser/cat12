@@ -1443,9 +1443,13 @@ function cat_run_job1639(job,tpm,subj)
   
   if exist('Ylesion','var'), res.Ylesion = Ylesion; else, res.Ylesion = false(size(res.image.dim)); end; clear Ylesion;
   if exist('redspmres','var'); res.redspmres = redspmres; res.image1 = image1; end
-  job.subj = subj; 
-  
-  % call new pipeline in case of inverse images (PD/T2/FLAIR) 
+  job.subj = subj;
+
+  % RD202612: images of the APP/initial steps are not used later but stayed
+  %           in memory during the whole cat_main call
+  if ~debug, clear Ybi Ym Ymc Ybg VF Ysrc Yt; end
+
+  % call new pipeline in case of inverse images (PD/T2/FLAIR)
   if exist('Tth','var') && ( any(diff(Tth(1:3))<=0) || job.test_warnings )
     % update SPM processing ?
     % use stronger bias correction ?

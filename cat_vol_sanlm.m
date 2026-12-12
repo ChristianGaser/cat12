@@ -349,7 +349,11 @@ function [src2,NCstr] = cat_vol_sanlm_filter(job,V,i,src)
     vx_vol  = sqrt(sum(V(i).mat(1:3,1:3).^2));
 
     if nargin<4
-      src = single(spm_read_vols(V(i)));
+      % read plane-wise as single (spm_read_vols returns double, same values)
+      src = zeros(V(i).dim(1:3),'single');
+      for p = 1:V(i).dim(3)
+        src(:,:,p) = single(spm_slice_vol(V(i),spm_matrix([0 0 p]),V(i).dim(1:2),0));
+      end
     else
       src = single(src);
     end
@@ -462,7 +466,9 @@ function [src2,NCstr] = cat_vol_sanlm_filter(job,V,i,src)
     end
       
     % measures changes
-    NCrate = cat_stat_nanmean(abs(src(:)/th - srco(:)/th)); 
+    % (step-wise to limit full-size temporaries, same element operations)
+    NCrate = src / th; NCrate = NCrate - srco / th; NCrate = abs(NCrate); 
+    NCrate = cat_stat_nanmean(NCrate(:)); 
     
     % set actual filter rate - limit later!
     % the factor 15 was estimated on the BWP 
@@ -478,7 +484,7 @@ function [src2,NCstr] = cat_vol_sanlm_filter(job,V,i,src)
 
             %% prepare local map
             % use less filtering for low-res data to avoid anatomical blurring ???
-            NCs   = max(eps,abs(src - srco)/th); 
+            NCs   = src - srco; NCs = abs(NCs); NCs = NCs / th; NCs = max(eps,NCs); 
             
             % preserve anatomical details by describing the average changes
             % and not the strongest - this reduce the ability of artifact
@@ -492,7 +498,11 @@ function [src2,NCstr] = cat_vol_sanlm_filter(job,V,i,src)
             NCso  = NCs;  
             
             % no correction of local abnormal high values (anatomy)
-            NCs = NCsr + (NCso>stdNC & NCso<=stdNC*4 & NCso>NCsr*2 & NCso<NCsr*16) .* (-NCsr); 
+            % (= NCsr + msk .* (-NCsr) for finite NCsr without full-size temporaries)
+            NCs = NCso>stdNC & NCso<=stdNC*4 & NCso>NCsr*2 & NCso<NCsr*16; 
+            NCsr(NCs) = 0; NCs = NCsr; 
+            if ~debug, clear NCsr; end
+            if ~(job.outlier>0) && ~debug, clear NCso; end % only used for outliers
             NCs = cat_vol_smooth3X(NCs,2/mean(resT2.vx_vol));  
             % weighting
             NCs = NCs ./ mean(NCs(:)); NCs = max(0,min(1,NCs * (15*NCrate) * abs(NCstr(NCstri)))); 
@@ -563,7 +573,8 @@ function [src2,NCstr] = cat_vol_sanlm_filter(job,V,i,src)
             
             
             % mix original and noise corrected image
-            src2 = srco.*(1-NCs) + src.*NCs; 
+            % (step-wise to limit full-size temporaries, same element operations)
+            src2 = 1 - NCs; src2 = srco .* src2; src2 = src2 + src .* NCs; 
             NCstr(NCstri) = -cat_stat_nanmean(NCs(:)); 
             if ~debug, clear NCs; end
             

@@ -717,7 +717,13 @@ if isfield(job,'nproc') && job.nproc>0 && (~isfield(job,'process_index'))
  
       % create mail report
       promptMessage = sprintf('Do you want to send error message?');
-      if usejava('desktop'), button = questdlg(promptMessage, 'Error message', 'Yes', 'No', 'Yes'); else, button = 'No'; end % (no dialog in non-desktop mode)
+      if isfield(job.extopts,'report') && isfield(job.extopts.report,'renderer'), renderer = job.extopts.report.renderer;
+      else, try, renderer = cat_get_defaults('extopts.report.renderer'); catch, renderer = 1; end; end
+      if usejava('desktop') && renderer ~= 3 % (no dialog in non-desktop mode and the new report version)
+        button = questdlg(promptMessage, 'Error message', 'Yes', 'No', 'Yes');
+      else
+        button = 'No';
+      end
       if strcmpi(button, 'Yes')
         xmlfile = fullfile(pp,reportfolder,['cat_' ff '.xml']);
         logfile = fullfile(pp,reportfolder,['catlog_' ff '.txt']);

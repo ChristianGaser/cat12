@@ -2732,7 +2732,7 @@ function [SN,TN,E] = cat_surf_collision_correction(S,T,Y,Ypp,Yl4,opt)
     end
     clear NE
     if opt.debug
-      cat_io_cprintf('g5',sprintf('    remove edges by surface (l%d):%8d > %9d (%0.2f%%) %9.0fs',...
+      cat_io_cprintf('g5','%s',sprintf('    remove edges by surface (l%d):%8d > %9d (%0.2f%%) %9.0fs',...
         nlevel,nE,size(E,1),size(E,1)./nE,etime(clock,stime)));
     else
       clear nE
@@ -2789,7 +2789,7 @@ function [SN,TN,E] = cat_surf_collision_correction(S,T,Y,Ypp,Yl4,opt)
         NE = NE < .05; %05; %max(eps,mean(NE) - 1*std(NE)); % smaller values > remove less
         E (NE,:) = []; %if exist('ET','var'), ET(NE) = []; end
         if opt.debug
-          cat_io_cprintf('g5',sprintf('\n    remove edges by intensity:            > %9d (%0.2f%%) %9.0fs',...
+          cat_io_cprintf('g5','%s',sprintf('\n    remove edges by intensity:            > %9d (%0.2f%%) %9.0fs',...
             size(E,1),size(E,1)./nE,etime(clock,stime))); stime = clock;
         else
           clear NE NEd NEi NEna NEsa
