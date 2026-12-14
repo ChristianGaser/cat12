@@ -1,5 +1,5 @@
-function S=cat_vol_smooth3X(S,s,filter) 
-% S=cat_vol_smooth3X(S,s,filter) 
+function S=cat_vol_smooth3X(S,s) 
+% S=cat_vol_smooth3X(S,s) 
 % ______________________________________________________________________
 %
 % Christian Gaser, Robert Dahnke
@@ -7,15 +7,23 @@ function S=cat_vol_smooth3X(S,s,filter)
 % Departments of Neurology and Psychiatry
 % Jena University Hospital
 % ______________________________________________________________________
-% TODO - vx_vol!!!!!!!
-%      - filter strength is also influcenced by the downsampling!!!
+% BUG: The blurring of the 2x2x2 reduction and of the linear upsampling
+% is not subtracted from the remaining s/2 and accumulates at each level
+% (s<=1 uses a 3-voxel kernel), so the effective sigma is wrong:
+%
+%   s                  0.65  1.00  2.00  4.00  6.00  8.00 12.00 16.00
+%   cat_vol_smooth3X   0.62  0.74  1.72  3.54  6.68  7.13 10.35 11.06
+%   cat_vol_smooth3    0.65  1.00  1.99  3.96  5.94  7.91 11.86 15.79
+%
+% The function is kept to not change the behaviour of existing calls but
+% will be replaced by cat_vol_smooth3 (exact sigma, vx_vol, NaN handling).
+% ______________________________________________________________________
+
   if ~exist('s','var'), s=1; end
-  if ~exist('filter','var'); filter='s'; end
 
   s = mean(s);
   S(isnan(S(:)) | isinf(-S(:)) | isinf(S(:)))=0;                                          % correct bad cases
   
-  if any(strcmp(filter,{'min','max'})), SO=S; end % only required for min/max
   if size(size(S),2) == 2
     slice = 1;
     S = repmat(S,1,1,2*s+1);
@@ -41,11 +49,6 @@ function S=cat_vol_smooth3X(S,s,filter)
     S  = smooth3(S,'gaussian',1,s); 
 %    error('ERROR: smooth3: s has to be greater 0'); 
   end
-  switch filter
-    case {'min'}, S = min(S,SO);
-    case {'max'}, S = max(S,SO);
-  end
-  
   S(isnan(S(:)) | isinf(-S(:)) | isinf(S(:)))=0;    
   
   if slice 
