@@ -52,17 +52,22 @@ function [PO,sinfo] = cat_surf_rename(P,varargin)
         sinfo(i).resampled = 1;
         templateresampled  = PN.templateresampled; 
       else
-        if sinfo(i).resampled==1
-          if sinfo(i).template==1
-            templateresampled=''; %.template';
-          elseif sinfo(i).resampled_32k==1
-            templateresampled='.resampled_32k';
-          elseif sinfo(i).resampled==1
-            if sinfo(i).resampled_32k
-              templateresampled='.resampled_32k';
-            else
-              templateresampled='.resampled';
-            end
+        % cat_surf_info sets the resampled flag only for ".resampled." and
+        % the resampled_32k flag for ".resampled_32k." data, i.e., both
+        % have to be tested to keep this part of the filename (e.g. if only
+        % the side is changed). An explicitly given resampled flag is used
+        % as it is. The dot is added below.
+        isres32k = isfield(sinfo(i),'resampled_32k') && sinfo(i).resampled_32k==1;
+        if any(strcmp(FN,'resampled'))
+          isres  = sinfo(i).resampled==1;
+        else
+          isres  = sinfo(i).resampled==1 || isres32k;
+        end
+        if isres && ~(isfield(sinfo(i),'template') && sinfo(i).template==1)
+          if isres32k
+            templateresampled='resampled_32k';
+          else
+            templateresampled='resampled';
           end
         else
           templateresampled='';

@@ -257,6 +257,20 @@ else
   end
   % #### end extended styles ####
 
+  % Black is the default text color and needs no styling. Print it directly
+  % to stdout, because the bundled cprintf writes all styles without green
+  % and blue component (including black) to stderr in non-Java modes, and
+  % the web-based desktop of R2025a+ displays stderr as error (red text
+  % with an "Explain Error" button). This affects all step headings of
+  % cat_io_cmd.
+  if nargin > 1 && isnumeric(style) && numel(style) == 3 && all(style == 0)
+    count1 = safe_fprintf(1, format, varargin);
+    if nargout
+      count = count1;
+    end
+    return
+  end
+
   % Use the bundled cprintf (Yair Altman) that also supports the web-based
   % desktop of R2025a+. Its code is only in cprintf.p (cprintf.m contains
   % the help), which requires MATLAB R2022a (9.12) or newer and cannot be
