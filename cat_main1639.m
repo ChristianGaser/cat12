@@ -867,7 +867,12 @@ if all( [job.output.surface>0  job.output.surface<9  ] ) || ...
         'Affine',res.Affine, 'surf',{surf}, 'verb',job.extopts.verb, 'useprior',job.useprior);
 
       [Yth1, S, Psurf, qa.createCS] = cat_surf_createCS4(VT,VT0,Ymi,Ymix,Yl1,YMF,Yb0,opt0,job);
-    
+
+      % The Euler number and defect size of CS1/CS2 describe the defects of
+      % the uncorrected surface. CS4 corrects the topology in the volume
+      % before the surface creation and has no such surface. Its topology
+      % correction is described by the area error (qa.createCS.SATE, i.e.
+      % SurfaceAreaTopoError).
       qa.subjectmeasures.EC_abs = NaN;
       qa.subjectmeasures.defect_size = NaN;
     else
@@ -971,7 +976,7 @@ if numel(Ycls)>6 && numel(Ycls{6})>0
   qa.subjectmeasures.vol_rel_WMH = qa.subjectmeasures.vol_abs_WMH ./ sum(qa.subjectmeasures.vol_abs_CGW);
 end
 if job.output.surface && isfield(S,'lh') && isfield(S,'rh')
-  qa.subjectmeasures.surf_TSA    =  sum( cat_surf_fun('area',S.lh) )/100 + sum( cat_surf_fun('area',S.lh) )/100; 
+  qa.subjectmeasures.surf_TSA    =  sum( cat_surf_fun('area',S.lh) )/100 + sum( cat_surf_fun('area',S.rh) )/100; 
 end
 qa.subjectmeasures.vol_TIV     =  sum(qa.subjectmeasures.vol_abs_CGW); 
 qa.subjectmeasures.vol_rel_CGW =  qa.subjectmeasures.vol_abs_CGW ./ qa.subjectmeasures.vol_TIV;

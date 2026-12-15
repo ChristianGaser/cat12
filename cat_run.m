@@ -915,7 +915,8 @@ function job = update_job(job,verbatlas)
       %% image output
       satlases = rmfield(job.output.sROImenu.satlases,'ownatlas'); 
       def.output.satlases = satlases;
-      def.output.sROI     = any(cell2mat(struct2cell(satlases))) || ~isempty( job.output.ROImenu.satlases.ownatlas ); 
+      def.output.sROI     = any(cell2mat(struct2cell(satlases))) || ...
+        ( ~isempty( job.output.sROImenu.satlases.ownatlas ) && ~isempty( job.output.sROImenu.satlases.ownatlas{1} ) ); 
       
       if ~isempty( job.output.sROImenu.satlases.ownatlas ) && ~isempty( job.output.sROImenu.satlases.ownatlas{1} )
         for i=1:numel( job.output.sROImenu.satlases.ownatlas ) 
@@ -932,13 +933,13 @@ function job = update_job(job,verbatlas)
         end
       end
     else
-      def.output.atlases = struct();
-      def.output.sROI    = 0; 
+      def.output.satlases = struct();
+      def.output.sROI     = 0; 
     end
     job = cat_io_checkinopt(job,def);
   else
-    def.output.atlases = struct();
-    def.output.sROI    = 0; 
+    def.output.satlases = struct();
+    def.output.sROI     = 0; 
     job = cat_io_checkinopt(job,def);
   end
   

@@ -470,7 +470,8 @@ function cat_main_reportfig(Ym,Yp0,Yl1,Psurf,job,qa,res,str)
     set(cp(1),'Fontsize',fontsize*0.8,'xtick',max(1,0:round(numel(res.long.files)/100)*10:numel(res.long.files)), ...
       'ytick',mlim:max(0.01,round((abs(mlim)/5)*200)/200):0,...
       'XAxisLocation','origin');
-    lh(1) = legend(leg,'Location','southoutside','Orientation','horizontal','box','off','FontSize',fontsize*.8); grid on; 
+    lh(1) = legend(leg,'Location','southoutside','Orientation','horizontal','box','off','FontSize',fontsize*.8); grid on;
+    try, lh(1).ItemTokenSize = [15 18]; end % shorter lines (default 30) to limit the width
     
     
     
@@ -534,8 +535,8 @@ function cat_main_reportfig(Ym,Yp0,Yl1,Psurf,job,qa,res,str)
         valr        = mean(diff(res.long.surf_TSA) ./ mean(res.long.surf_TSA));
         vala        = mean(diff(res.long.surf_TSA));
         lstr{2}(li) = struct('name','\bf\color[rgb]{.7 .2 .7}TSA:', ...
-          'value' ,  sprintf('%0.0fsqmm',res.long.surf_TSA(1,1)), ...
-          'value2',  [val2f(valr,vala) 'sqmm']);  
+          'value' ,  sprintf('%0.0fcm^2',res.long.surf_TSA(1,1)), ... surf_TSA is in cm^2 (see cat_main)
+          'value2',  [val2f(valr,vala) 'cm^2']);
   %      marks2str(min(10.5,max(val * 100 + 0.5)),sprintf('%+0.3fmm',val)));
       end
 
@@ -606,7 +607,15 @@ function cat_main_reportfig(Ym,Yp0,Yl1,Psurf,job,qa,res,str)
       ylim([-mlim mlim]); xlim([0.9 numel(res.long.files)+0.1]); 
       set(cp(2),'Fontsize',fontsize*0.8,'xtick',max(1,0:round(numel(res.long.files)/100)*10:numel(res.long.files)), ...
         'ytick',-mlim:round(mlim*2 / 4):mlim,'XAxisLocation','top');
-      lh(2) = legend(leg,'Location','southoutside','Orientation','horizontal','box','off','FontSize',fontsize*0.8); grid on; 
+      lh(2) = legend(leg,'Location','southoutside','Orientation','horizontal','box','off','FontSize',fontsize*0.8); grid on;
+      % With up to 7 entries this legend is much wider than its axes and
+      % MATLAB shifts it to the left (to keep it within the figure), where
+      % it overlaps the legend of the left plot. Shorter lines and two rows
+      % keep it below its axes.
+      try
+        lh(2).ItemTokenSize = [15 18];
+        if numel(leg) > 4, lh(2).NumColumns = ceil(numel(leg)/2); end
+      end 
     end
    
     
@@ -1284,8 +1293,11 @@ function cat_main_reportfig(Ym,Yp0,Yl1,Psurf,job,qa,res,str)
       try spm_orthviews('redraw',idi); end
 
       %% TPM overlay legend
+      %  The legends are placed in the first line right of the labels of
+      %  the colorbar (that starts at the x-position of the sagittal view
+      %  and ends at the top of the axial view) to avoid overlapping text
       try
-        ccl{1} = axes('Position',[st.vols{1}.ax{3}.ax.Position(1) st.vols{1}.ax{3}.ax.Position(2)-0.04 0.017 0.02],'Parent',fg);
+        ccl{1} = axes('Position',legendpos(st,1,1),'Parent',fg);
         cclp   = plot(ccl{1},([0 0.4;0.6 1])',[0 0; 0 0],UD.style{1}(1:2)); 
         lg{1}  = text(1.2,0,'Brain/skull TPM overlay','Parent',ccl{1},'FontName',fontname,'Fontsize',fontsize-2,'color',fontcolor);
         set(cclp,'LineWidth',0.75); axis(ccl{1},'off')
@@ -1365,7 +1377,8 @@ function cat_main_reportfig(Ym,Yp0,Yl1,Psurf,job,qa,res,str)
       % layer legend
       try
         if any(idi==ids), stxt = 'white/pial'; else, stxt = 'central surface'; end
-        ccl{idi+1} = axes('Position',[st.vols{idi}.ax{3}.ax.Position(1) st.vols{idi}.ax{3}.ax.Position(2)-0.05+0.005*(idi~=1) 0.017 0.02],'Parent',fg);
+        % second line in case of the TPM overlay legend of the first volume
+        ccl{idi+1} = axes('Position',legendpos(st,idi,1 + (idi==1)),'Parent',fg);
         plot(ccl{idi+1},[0 1],[0 0],'k-'); axis(ccl{idi+1},'off')
         lg{idi+1} = text(1.2,0,stxt,'Parent',ccl{idi+1},'FontName',fontname,'Fontsize',fontsize-2,'color',fontcolor);
       end
@@ -1432,12 +1445,12 @@ function cat_main_reportfig(Ym,Yp0,Yl1,Psurf,job,qa,res,str)
                 if i == 1 
                   id1 = find( cat_io_contains({Psurf(:).Pcentral},'lh.') ,1, 'first'); 
                   CS = gifti( Psurf(id1).Pcentral ); 
-                  T  = cat_io_FreeSurfer('read_surf_data',Psurf(id1).Pthick ); 
+                  T  = readSurfData( Psurf(id1).Pthick ); 
                   CS.cdata = T;
                 else 
                   id1 = find( cat_io_contains({Psurf(:).Pcentral},'rh.') ,1, 'first'); 
                   S  = gifti( Psurf(id1).Pcentral ); 
-                  T  = cat_io_FreeSurfer('read_surf_data',Psurf(id1).Pthick ); 
+                  T  = readSurfData( Psurf(id1).Pthick ); 
                   CS.faces    = [ CS.faces; S.faces + size(CS.vertices,1) ]; 
                   CS.vertices = [ CS.vertices; S.vertices ];
                   CS.cdata    = [ CS.cdata; T ];
@@ -1584,13 +1597,13 @@ function cat_main_reportfig(Ym,Yp0,Yl1,Psurf,job,qa,res,str)
                   if i == 1 
                     id1 = find( cat_io_contains({Psurf(:).Pcentral},'lh.') ,1, 'first'); 
                     CS = gifti( Psurf(id1).Pcentral ); 
-                    T  = cat_io_FreeSurfer('read_surf_data',Psurf(id1).Pthick ); 
+                    T  = readSurfData( Psurf(id1).Pthick ); 
                     CS.cdata = T;
                     CSl = CS; 
                   else 
                     id1 = find( cat_io_contains({Psurf(:).Pcentral},'rh.') ,1, 'first'); 
                     S  = gifti( Psurf(id1).Pcentral ); 
-                    T  = cat_io_FreeSurfer('read_surf_data',Psurf(id1).Pthick ); 
+                    T  = readSurfData( Psurf(id1).Pthick ); 
                     CS.faces    = [ CS.faces; S.faces + size(CS.vertices,1) ]; 
                     CS.vertices = [ CS.vertices; S.vertices ];
                     CS.cdata    = [ CS.cdata; T ];
@@ -1617,7 +1630,7 @@ function cat_main_reportfig(Ym,Yp0,Yl1,Psurf,job,qa,res,str)
                   CSx = gifti(Pcentral);
                   CSx = export(CSx,'patch');
                   delete(Pcentral); 
-                  T   = cat_io_FreeSurfer('read_surf_data',Psurf(id1).Pthick ); 
+                  T   = readSurfData( Psurf(id1).Pthick ); 
                   CSx.cdata = cat_surf_fun('cdatamapping',CSx,CSo,T,struct('scale',1));
                   if si==1, CSl = CSx; else, CSr = CSx; end 
                 end
@@ -1990,3 +2003,23 @@ function sw = softwareOpenGL(ax)
     sw   = info.Software; 
   end
   warning(ws); 
+%==========================================================================
+function pos = legendpos(st,vi,li)
+%legendpos. Position of the li-th legend line of volume vi in the report. 
+%  The colorbar of each volume starts at the x-position of the sagittal 
+%  view and its top is 0.13 above the bottom of the axial view. Its labels 
+%  (e.g. "Vessels/Dura->CSF") need about 0.075 of the figure width, so the 
+%  legends are placed right of them, starting at the top of the colorbar.
+  pos = [ st.vols{vi}.ax{3}.ax.Position(1) + 0.085, ...
+          st.vols{vi}.ax{1}.ax.Position(2) + 0.13 - 0.02 - 0.016 * (li - 1), ...
+          0.017, 0.02]; 
+%==========================================================================
+function T = readSurfData(P)
+%readSurfData. Read surface data in FreeSurfer or GIfTI format (e.g. the 
+%  resampled thickness changes of the longitudinal report). 
+  [~,~,ee] = spm_fileparts(P);
+  if strcmp(ee,'.gii')
+    S = gifti(P); T = double(S.cdata(:)); 
+  else
+    T = cat_io_FreeSurfer('read_surf_data',P); 
+  end
