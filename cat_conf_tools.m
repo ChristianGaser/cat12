@@ -1244,7 +1244,7 @@ function long_report = conf_long_report(data_vol,data_xml,expert)
   avg_vol.hidden        = expert<2;
 
   avg_surf              = data_surf; 
-  avg_surf.tag          = 'avg_vol';
+  avg_surf.tag          = 'avg_surf';
   avg_surf.name         = '(Left) Surface Average Data File (In Development)'; % ###### not implemented yet ######
   avg_surf.num          = [0 1];
   avg_surf.help         = {'Surface/thickness of an average volume T1 to estimate further measures.' ''}; 
@@ -1370,14 +1370,37 @@ function long_report = conf_long_report(data_vol,data_xml,expert)
   };
 
   
+  % The longitudinal model cannot be reliably detected from the file names, 
+  % e.g., the LC and LP model both write mwp1r* files. Therefore, the
+  % longitudinal batch (cat_long_main) sets the model explicitly. 
+  longmodel             = cfg_menu;
+  longmodel.tag         = 'longmodel';
+  longmodel.name        = 'Longitudinal Model';
+  longmodel.labels      = {
+    'Automatic detection'
+    'Optimized for detecting small changes (i.e. plasticity/learning effects; LP)'
+    'Optimized for detecting large changes (i.e. aging effects; LA)'
+    'Optimized for detecting large changes with brain/head growth (i.e. developmental effects; LC)'
+    };
+  longmodel.values      = {-1 1 2 0};
+  longmodel.val         = {-1};
+  if expert > 1
+    longmodel.labels{5} = 'Optimized for detecting large changes with brain/head growth (i.e. developmental effects) - V2 (LD)';
+    longmodel.values{5} = 4;
+  end
+  longmodel.hidden      = expert<1;
+  longmodel.help        = {
+    'Longitudinal model that was used for preprocessing. By default, the model is detected automatically by the catlong_*.xml/mat file that is written by the longitudinal preprocessing (or by the file names). '
+    ''};
+
   % == main ==
   long_report           = cfg_exbranch;
   long_report.tag       = 'long_report';
   long_report.name      = 'Longitudinal Report';
   if expert
-    long_report.val     = {data_vol avg_vol data_surf avg_surf xmls timepoints opts output printlong};
+    long_report.val     = {data_vol avg_vol data_surf avg_surf xmls timepoints longmodel opts output printlong};
   else
-    long_report.val     = {data_vol data_surf printlong};
+    long_report.val     = {data_vol data_surf longmodel printlong};
   end  
   long_report.prog      = @cat_long_report;
   %long_report.vout      = @vout_long_report; 

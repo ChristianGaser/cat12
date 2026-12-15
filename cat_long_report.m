@@ -53,6 +53,7 @@ function out = cat_long_report(job)
   def.opts.midpoint   = 0;                % setup of anatomical variables: 0-first, 1-midpoint 
                                           % check estiamtion of other measurements 
   def.tp              = [];                 % timepoints
+  def.longmodel       = -1;               % longitudinal model (-1-auto, 0-LC, 1-LP, 2-LA, 4-LD)
   def.opts.boxplot    = 0;                % use boxplot rather than normal plot 
   def.opts.plotGMWM   = 1; 
   def.printlong       = cat_get_defaults('extopts.print');                                          
@@ -376,8 +377,8 @@ function [cres,Psurf] = cat_surf_longdiff(Pdata_surf,s)
       for si = 1:numel(sides)
         % load surfaces mesh (only first)
         [pp1,ff1,ee1] = spm_fileparts(Pdata_surf{1}); 
-        if strcmp(ee1,'.gii') % resampled       
-          Pcentral  = fullfile(pp1,[strrep(ff1,'lh.thickness',[sides{si} '.thickness']) ee1]); 
+        if strcmp(ee1,'.gii') % resampled (GIfTI with mesh and data)
+          Pcentral  = fullfile(pp1,[strrep(ff1,'lh.thickness',[sides{si} '.thickness']) ee1]);
           if ~exist(Pcentral,'file'), continue; end
           if 0 % average surface in cross sectional pipeline
             for i = 1:numel(Pdata_surf)
@@ -391,8 +392,13 @@ function [cres,Psurf] = cat_surf_longdiff(Pdata_surf,s)
             sdata{si} = export(gifti(Pcentral),'patch'); 
           end
 
-          Pcentral    = fullfile(pp1,strrep(ff1,'lh.thickness',[sides{si} '.central'])); 
-          cat_io_FreeSurfer('write_surf',Pcentral,sdata{si});      
+          % The resampled mesh is saved as GIfTI file, because the report
+          % reads the mesh by gifti (FreeSurfer surfaces without extension
+          % fail) and cat_surf_info does not find the mesh of resampled
+          % data in FreeSurfer format (it takes the native mesh of the
+          % time point that has another number of vertices).
+          Pcentral    = fullfile(pp1,[strrep(ff1,'lh.thickness',[sides{si} '.central']) '.gii']);
+          save(gifti(struct('vertices',sdata{si}.vertices,'faces',sdata{si}.faces)),Pcentral,'Base64Binary');
         else % native thickness data in freesurfer format
           Pcentral    = fullfile(pp1,[strrep(ff1,'lh.thickness',[sides{si} '.central']) ee1 '.gii']); 
           if ~exist(Pcentral,'file'), continue; end
@@ -421,12 +427,16 @@ function [cres,Psurf] = cat_surf_longdiff(Pdata_surf,s)
         cdata = cat_stat_nanmean(diff(cdata,[],2),2); % ./ cat_stat_nanmean(cdata,2); % relative changes
         cdata = spm_mesh_smooth(M,cdata, s * (size(cdata,1)/128000).^0.5 ); % some adaptions to be closer to mm
 
-        if ~strcmp(ee1,'.gii') 
+        if ~strcmp(ee1,'.gii')
           Psurf(si).Pthick   = fullfile(pp1,[strrep(ff1,'lh.thickness',[sides{si} '.longThicknessChanges']) ee1]);
+          cat_io_FreeSurfer('write_surf_data',Psurf(si).Pthick,cdata);
         else
-          Psurf(si).Pthick   = fullfile(pp1,strrep(ff1,'lh.thickness',[sides{si} '.longThicknessChanges']));
-        end  
-        cat_io_FreeSurfer('write_surf_data',Psurf(si).Pthick,cdata);
+          % resampled data as GIfTI with mesh and data like other resampled
+          % data of CAT, i.e., independent of the native mesh of the time point
+          Psurf(si).Pthick   = fullfile(pp1,[strrep(ff1,'lh.thickness',[sides{si} '.longThicknessChanges']) '.gii']);
+          save(gifti(struct('vertices',sdata{si}.vertices,'faces',sdata{si}.faces,'cdata',single(cdata))), ...
+            Psurf(si).Pthick,'Base64Binary');
+        end
        
       end
     end
@@ -510,8 +520,11 @@ function [str,ppjob,ppres,qa] = cat_get_xml(job,Psurf)
   if isfield(job,'data_xml') && ~isempty(job.data_xml) && ~isempty(job.data_xml{1}) 
     xml = cat_io_xml(job.data_xml);
     
+    % XML files of older CAT versions (<= r3519) include copies of the 
+    % software and qualitymeasures fields within the subjectmeasures
     for fi = 1:numel(job.data_xml)
-      xml(fi).subjectmeasures = rmfield(xml(fi).subjectmeasures,'software'); 
+      xml(fi).subjectmeasures = rmfield(xml(fi).subjectmeasures, ...
+        intersect(fieldnames(xml(fi).subjectmeasures),{'software','qualitymeasures'})); 
     end
 
 
@@ -628,9 +641,19 @@ function [str,ppjob,ppres,qa] = cat_get_xml(job,Psurf)
     end
     
     % get catlong parameter setting 
+    % index = longmodel + 1 (0-LC, 1-LP, 2-LA, 3-LP+LA, 4-LD)
+    longmodels = {'LC','LP','LA','LPA','LD'};
+    %longmodels = {'LongCrossDevelopment','LongPlasticity','LongAging','LongPlasticityAging','LongDevelopment'};
     try
       %%
       Pxmllong = fullfile(pp,[strrep(ff,'cat_r','catlong_') '.mat']); 
+      if ~exist(Pxmllong,'file')
+        % use the catlong file of the report directory if it is unique
+        Pxmllongs = dir(fullfile(pp,'catlong_*.mat')); 
+        if numel(Pxmllongs) == 1
+          Pxmllong = fullfile(pp,Pxmllongs(1).name); 
+        end
+      end
       if exist(Pxmllong,'file')
         xmllong = load(Pxmllong); 
       else
@@ -639,8 +662,6 @@ function [str,ppjob,ppres,qa] = cat_get_xml(job,Psurf)
       ppjob.lopts = xmllong.S.parameter;  
 
       % update model
-      longmodels = {'LC','LP','LA','LD','LPA'};
-      %longmodels = {'LongCrossDevelopment','LongPlasticity','LongAging','LongDevelopment','LongPlasticityAging'};
       ppres.long.model = longmodels{ppjob.lopts.longmodel + 1}; 
       if ppjob.lopts.longmodel == 3 % Plasticity + Aging
         if strcmp(model,'plasticity')
@@ -651,6 +672,12 @@ function [str,ppjob,ppres,qa] = cat_get_xml(job,Psurf)
       end
       long.model = ppres.long.model;
       model      = long.model;
+    end
+    % the model given by the batch (cat_long_main) is more reliable
+    if job.longmodel >= 0 && job.longmodel + 1 <= numel(longmodels)
+      ppres.long.model = longmodels{job.longmodel + 1}; 
+      long.model       = ppres.long.model;
+      model            = long.model;
     end
     
     % TPM that was used for the average (the time points use the longTPM)

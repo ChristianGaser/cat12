@@ -528,6 +528,23 @@ if longmodel || longTPM
         if ~isempty(LASstr), matlabbatch{mbi}.spm.tools.cat.estwrite.extopts.LASstr              = LASstr; end
       end
     end
+
+    % Own segmentation parameters of the average (expert option, see cat_conf_long). 
+    % Otherwise, parameters such as NCstr, LASstr, or cleanupstr are applied
+    % to the average (and therefore to the longTPM and priors) and again to 
+    % the time points. Only parameters that are part of the extopts of the 
+    % current user level are changed.  
+    if exist('job','var') && isfield(job,'avgseg') && isfield(job.avgseg,'own')
+      FN = fieldnames(job.avgseg.own); 
+      for fni = 1:numel(FN)
+        if isfield(extopts,'segmentation') && isfield(extopts.segmentation,FN{fni})
+          matlabbatch{mbi}.spm.tools.cat.estwrite.extopts.segmentation.(FN{fni}) = job.avgseg.own.(FN{fni}); 
+        elseif isfield(extopts,FN{fni})
+          matlabbatch{mbi}.spm.tools.cat.estwrite.extopts.(FN{fni}) = job.avgseg.own.(FN{fni}); 
+        end
+      end
+      clear FN; 
+    end
   end
   
   % RD202102: differentiation between user levels not tested yet !
@@ -552,15 +569,18 @@ if longmodel || longTPM
   % surface estimation
   matlabbatch{mbi}.spm.tools.cat.estwrite.output.surface      = surfaces .* (longmodel>0);
   matlabbatch{mbi}.spm.tools.cat.estwrite.output.ROImenu.noROI= struct([]);
-  matlabbatch{mbi}.spm.tools.cat.estwrite.output.GM.native    = 0;
+  % The native segmentations of the average are only kept for quality 
+  % control if temporary files are not deleted.
+  matlabbatch{mbi}.spm.tools.cat.estwrite.output.GM.native    = double(~delete_temp);
   matlabbatch{mbi}.spm.tools.cat.estwrite.output.GM.dartel    = 2; 
   matlabbatch{mbi}.spm.tools.cat.estwrite.output.GM.mod       = 0;
-  matlabbatch{mbi}.spm.tools.cat.estwrite.output.WM.native    = 0;
+  matlabbatch{mbi}.spm.tools.cat.estwrite.output.WM.native    = double(~delete_temp);
   matlabbatch{mbi}.spm.tools.cat.estwrite.output.WM.dartel    = 2;  
   matlabbatch{mbi}.spm.tools.cat.estwrite.output.WM.mod       = 0;
+  matlabbatch{mbi}.spm.tools.cat.estwrite.output.CSF.native   = double(~delete_temp);
   matlabbatch{mbi}.spm.tools.cat.estwrite.output.CSF.dartel   = 2; 
   matlabbatch{mbi}.spm.tools.cat.estwrite.output.TPMC.dartel  = 2 .* double(longTPM); 
-  matlabbatch{mbi}.spm.tools.cat.estwrite.output.label.native = double(longmodel>0);
+  matlabbatch{mbi}.spm.tools.cat.estwrite.output.label.native = double(longmodel>0 || ~delete_temp);
   matlabbatch{mbi}.spm.tools.cat.estwrite.output.bias.warped  = 0;
   matlabbatch{mbi}.spm.tools.cat.estwrite.output.warps        = [0 0];
 end
@@ -692,15 +712,19 @@ if exist('ROImenu','var') && ~isempty(ROImenu)
   matlabbatch{mbi}.spm.tools.cat.estwrite.output.ROImenu    = ROImenu;
 end
 
-matlabbatch{mbi}.spm.tools.cat.estwrite.output.GM.native    = double(longmodel>0);
+% The native segmentations are required for the deformations of the LP/LA 
+% models (and removed later), whereas the LC model uses the modulated 
+% normalized output of the time points directly. However, if temporary files
+% are not deleted, the native segmentations are kept for quality control.
+matlabbatch{mbi}.spm.tools.cat.estwrite.output.GM.native    = double(longmodel>0 || ~delete_temp);
 matlabbatch{mbi}.spm.tools.cat.estwrite.output.GM.dartel    = dartel;
 matlabbatch{mbi}.spm.tools.cat.estwrite.output.GM.mod       = double(longmodel==0);
-matlabbatch{mbi}.spm.tools.cat.estwrite.output.WM.native    = double(longmodel>0);
+matlabbatch{mbi}.spm.tools.cat.estwrite.output.WM.native    = double(longmodel>0 || ~delete_temp);
 matlabbatch{mbi}.spm.tools.cat.estwrite.output.WM.dartel    = dartel;
 matlabbatch{mbi}.spm.tools.cat.estwrite.output.WM.mod       = double(longmodel==0);
 
 if write_CSF
-  matlabbatch{mbi}.spm.tools.cat.estwrite.output.CSF.native = double(longmodel>0); % also write CSF?
+  matlabbatch{mbi}.spm.tools.cat.estwrite.output.CSF.native = double(longmodel>0 || ~delete_temp); % also write CSF?
   matlabbatch{mbi}.spm.tools.cat.estwrite.output.CSF.dartel = dartel;
   matlabbatch{mbi}.spm.tools.cat.estwrite.output.CSF.mod    = double(longmodel==0);
 end
@@ -954,6 +978,15 @@ if printlong % write at least long XML ... printlong %&& spm_get_defaults('job.e
           matlabbatch{mbi}.spm.tools.cat.tools.long_report.output.vols      = ~delete_temp;
           matlabbatch{mbi}.spm.tools.cat.tools.long_report.output.surfs     = ~delete_temp;
           matlabbatch{mbi}.spm.tools.cat.tools.long_report.output.xml       = ~delete_temp;
+        end
+        % The model cannot be reliably detected from the files (e.g. LC and LP 
+        % both write mwp1r* files) and is therefore given explicitly. 
+        % In case of the combined model (3), the first report uses the 
+        % aging (LA) and the second the plasticity (LP) data (see mbfdef).
+        if longmodel == 3
+          matlabbatch{mbi}.spm.tools.cat.tools.long_report.longmodel    = 2*(modi==1) + 1*(modi==2); 
+        else
+          matlabbatch{mbi}.spm.tools.cat.tools.long_report.longmodel    = longmodel; 
         end
         matlabbatch{mbi}.spm.tools.cat.tools.long_report.printlong        = printlong; 
       end

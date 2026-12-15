@@ -112,17 +112,21 @@ longmodel.labels = {
   'Save both plasticity and aging models'};
 longmodel.values = {1 2 0 3};
 longmodel.val    = {3};
-if expert 
-  % Add the internal values and the special plasticity & aging model for 
+if expert
+  % Add the internal values and the special development model (LD) for
   % developer only because it is not fully working now (RD20220317).
-  longmodel.labels{1} = [longmodel.labels{1}(1:end-1) '; 1)']; 
-  longmodel.labels{2} = [longmodel.labels{2}(1:end-1) '; 2)']; 
-  longmodel.labels{3} = [longmodel.labels{3}(1:end-1) '; 3)']; 
-  longmodel.labels{4} = [longmodel.labels{3}(1:end-1) '; 0)']; 
+  % The labels are built from the original labels to keep label and value
+  % in line (values = {1 2 0 3}).
+  labels0 = longmodel.labels;
+  longmodel.labels{1} = [labels0{1}(1:end-1) '; 1)'];
+  longmodel.labels{2} = [labels0{2}(1:end-1) '; 2)'];
+  longmodel.labels{3} = [labels0{3}(1:end-1) '; 0)'];
+  longmodel.labels{4} = [labels0{4} ' (3)'];
   if expert > 1
-    longmodel.labels{5} = [longmodel.labels{3}(1:end-1) ' V2; 4)']; 
+    longmodel.labels{5} = [labels0{3}(1:end-1) ' - V2; 4)'];
     longmodel.values{5} = 4;
   end
+  clear labels0;
 end
 longmodel.help = {
 'The longitudinal pre-processing in CAT has been developed and optimized to detect subtle effects over shorter periods of time (e.g. brain plasticity or training effects after a few weeks or even shorter periods of time) and is less sensitive to detect larger changes over longer periods of time (e.g. ageing or developmental effects). To detect larger effects, we also offer a model that additionally takes into account deformations between time points. The use of deformations between the time points makes it possible to estimate and detect larger changes, while subtle effects over shorter periods of time in the range of weeks or a few months can be better detected with the model for small changes.'
@@ -133,7 +137,7 @@ longmodel.help = {
 ''
 };
 if expert % add some further detail for the combined model that is only available for experts
-  longmodel.help{end-3} = [longmodel.help{end-1} ...
+  longmodel.help{end-3} = [deblank(longmodel.help{end-3}) ...
     ' It therefore also requires independent processing and cannot be processed together with the other two models.'];
 end
 
@@ -256,10 +260,60 @@ bb.help     = {
 
 
 %------------------------------------------------------------------------
-extopts = cat_conf_extopts(expert); 
+extopts = cat_conf_extopts(expert);
 if ~expert
   extopts.val = [ extopts.val {bb} ];
 end
+
+% Own segmentation parameters for the average image (expert option)
+% The average image is segmented with the same parameters as the time
+% points to create the longitudinal TPM (and the priors). Hence, parameters
+% such as the noise correction, LAS, or cleanup act on the time points twice:
+% indirectly via the longTPM/priors and directly in their own segmentation.
+% The menus are taken from the expert GUI (also for the hidden standard GUI)
+% to keep batches portable between user levels.
+avgsegtags          = {'NCstr','LASstr','cleanupstr'};
+avgsegextopts       = cat_conf_extopts(max(1,expert));
+for vi = 1:numel(avgsegextopts.val)
+  if strcmp(avgsegextopts.val{vi}.tag,'segmentation'), avgsegmenus = avgsegextopts.val{vi}.val; end
+end
+avgsegown           = cfg_branch;
+avgsegown.tag       = 'own';
+avgsegown.name      = 'Own parameters for the average';
+avgsegown.val       = {};
+for ti = 1:numel(avgsegtags)
+  for vi = 1:numel(avgsegmenus)
+    if strcmp(avgsegmenus{vi}.tag,avgsegtags{ti})
+      avgsegmenus{vi}.hidden = false;
+      avgsegown.val{end+1}   = avgsegmenus{vi};
+    end
+  end
+end
+avgsegown.help      = {
+  'Use own segmentation parameters for the average image, whereas the extended options above are only used for the time points. '
+  ''};
+clear avgsegextopts avgsegmenus avgsegtags vi ti;
+
+avgsegsame          = cfg_const;
+avgsegsame.tag      = 'same';
+avgsegsame.name     = 'Same parameters as for the time points';
+avgsegsame.val      = {1};
+avgsegsame.help     = {'Use the extended options above for the average image and the time points. ' ''};
+
+avgseg              = cfg_choice;
+avgseg.tag          = 'avgseg';
+avgseg.name         = 'Segmentation parameters of the average image';
+avgseg.values       = {avgsegsame avgsegown};
+avgseg.val          = {avgsegsame};
+avgseg.hidden       = expert<1;
+avgseg.help         = {
+ ['The average image is segmented to create the longitudinal TPM and the priors for the time points. ' ...
+  'By default, it uses the same extended options as the time points, i.e., parameters such as the noise correction (NCstr), ' ...
+  'the local adaptive segmentation (LASstr), or the cleanup (cleanupstr) affect the time points twice: indirectly via the ' ...
+  'longitudinal TPM (and priors) and directly by their own segmentation. ' ...
+  'With "Own parameters for the average" these parameters can be set independently for the average image. ']
+  ''
+};
 opts    = cat_conf_opts(expert);
 output  = cat_conf_output(expert); 
 %------------------------------------------------------------------------
@@ -349,7 +403,7 @@ else
   
   delete_temp.hidden = expert<1;
   
-  long.val  = {datalong,longmodel,enablepriors,prepavg,bstr,avgLASWMHC,nproc,opts,extopts,output,ROI,longTPM,modulate,dartel,printlong,delete_temp};
+  long.val  = {datalong,longmodel,enablepriors,prepavg,bstr,avgLASWMHC,nproc,opts,extopts,avgseg,output,ROI,longTPM,modulate,dartel,printlong,delete_temp};
   
 % does not yet work! 
 % long.vout = @vout_long;
