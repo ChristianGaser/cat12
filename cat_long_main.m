@@ -153,10 +153,15 @@ try
   else
     printlong  = cat_get_defaults('extopts.print');
   end
-  if isfield(job,'delete_temp')  
+  if isfield(job,'delete_temp')
     delete_temp = job.delete_temp;
   else
     delete_temp = 1;
+  end
+  if isfield(job,'longTPMfstrength')
+    longTPMfstrength = job.longTPMfstrength;
+  else
+    longTPMfstrength = 2;
   end
 catch
   cat_io_cprintf('err','Setting parameters failed! Use defaults! \n');  
@@ -167,6 +172,7 @@ catch
   useprior    = 1; % use prior from avg-data
   surfaces    = cat_get_defaults('output.surface'); 
   longTPM     = 1; % create longitudinal TPM form avg-data
+  longTPMfstrength = 2; % filter strength of the longitudinal TPM (see cat_long_createTPM)
   bstr        = 0.75; % additional longitudinal bias correction based on the avg pp
   prepavg     = 2; % preparation of the images in native space before SPM longitudinal realignment/averaging
                    % 0-none, 1-SANLM, 2-SANLM+trimming, 3-SANLM+trimming+rescaleIntensities  
@@ -597,7 +603,11 @@ if longTPM
   matlabbatch{mbi}.spm.tools.cat.tools.createTPMlong.files(1)  = cfg_dep('CAT: Segmentation (current release): rp1 affine Image',...
     substruct('.','val', '{}',{mb_catavg}, '.','val', '{}',{1}, '.','val', '{}',{1}, '.','val', '{}',{1}),...
     substruct('.','tiss', '()',{1}, '.','rpa', '()',{':'}));
-  matlabbatch{mbi}.spm.tools.cat.tools.createTPMlong.fstrength = 2; % smoothness of the individual TPM (0 very hard for plasticity, .., 4 very smooth for long-time aging)
+  % Filter strength of the individual TPM (see cat_long_createTPM): 1 - very
+  % hard (plasticity), 2 - hard (plasticity/aging), 3 - soft (aging/development),
+  % 4 - soft with more SPM TPM (development). Level 2 is used for all longitudinal
+  % models since r1927 (expert option longTPMfstrength).
+  matlabbatch{mbi}.spm.tools.cat.tools.createTPMlong.fstrength = longTPMfstrength;
   matlabbatch{mbi}.spm.tools.cat.tools.createTPMlong.writeBM   = 0;
   matlabbatch{mbi}.spm.tools.cat.tools.createTPMlong.verb      = 1;
 end

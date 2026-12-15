@@ -18,11 +18,21 @@ function out = cat_long_createTPM(job)
 % 
 %   job
 %    .files        .. cellstr of input files of the GM segment p1*.nii
-%    .fstrength    .. main control parameter 
-%                     0 = use original parameters
-%                     1 = hard settings for small variations (plasticity)
-%                     2 = medium settings for avg variations (aging)
-%                     3 = soft setting for large variations  (development)
+%    .fstrength    .. main filter control parameter that sets localsmooth,
+%                     median, smoothness, and defTPMmix (default=0):
+%                     0 = use the expert parameters below (i.e. the defaults
+%                         localsmooth=1, median=1, smoothness=1, defTPMmix=0.05)
+%                     1 = very hard TPM for very small changes (plasticity)
+%                         (localsmooth=0.2, median=0.2, smoothness=0.2, defTPMmix=0.001)
+%                     2 = hard TPM for small changes (plasticity/aging)
+%                         (localsmooth=0.5, median=0.5, smoothness=0.5, defTPMmix=0.01)
+%                         This level is used by the longitudinal preprocessing
+%                         (cat_long_main) for all longitudinal models.
+%                     3 = soft TPM for medium changes (aging/development)
+%                         (localsmooth=1,   median=1,   smoothness=2,   defTPMmix=0.05)
+%                     4 = soft TPM for large changes (development)
+%                         (localsmooth=1,   median=1,   smoothness=2,   defTPMmix=0.1)
+%                     Levels 3 and 4 only differ in the mixing with the SPM TPM.
 %    .writeBM      .. save brainmask image (default=1);
 %    .verb         .. be verbose
 %
@@ -79,7 +89,7 @@ function out = cat_long_createTPM(job)
   def.localsmooth  = 1;                             % use further local smoothing within the tissue class (values from 0 to 1) 
   def.defTPM       = fullfile(spm('dir'),'tpm','TPM.nii'); % SPM TPM
   def.defTPMmix    = 0.05;                          % percentual use of the SPM TPM 
-  def.fstrength    = 0; 
+  def.fstrength    = 0;                             % 0 - use the parameters above, 1-4 - see help
   % public GUI
   def.prefixTPM    = 'longTPM_'; 
   def.prefixBM     = 'longbrain_'; 
@@ -91,23 +101,26 @@ function out = cat_long_createTPM(job)
   job = cat_io_checkinopt(job,def);
   
   
-  % main parameter to define three major settings
-  if     job.fstrength == 1 % hard TPM small changes in plasticity 
-    job.localsmooth  = 0.2;   % this filters only within the tissue PVE range and distribute the local tissue amount more equaly 
+  % main parameter to define four major settings (0 keeps the parameters above)
+  % The levels were renumbered in r1624 when level 1 was added. Since then,
+  % level 2 has the parameters of the former level 1, and level 3 and 4
+  % those of the former levels 2 and 3 (smoothness changed in r1778).
+  if     job.fstrength == 1 % very hard TPM for very small changes in plasticity
+    job.localsmooth  = 0.2;   % this filters only within the tissue PVE range and distribute the local tissue amount more equaly
     job.median       = 0.2;   % the median remove more details als localsmooth
-    job.smoothness   = 0.2;   % this is the main weight of the Gaussian smoothing filter scsize                          
-    job.defTPMmix    = 0.001; % only very low amount of the standard SPM TPM 
-  elseif job.fstrength == 2 % hard TPM small changes in plasticity 
-    job.localsmooth  = 0.5;   % this filters only within the tissue PVE range and distribute the local tissue amount more equaly 
+    job.smoothness   = 0.2;   % this is the main weight of the Gaussian smoothing filter scsize
+    job.defTPMmix    = 0.001; % only very low amount of the standard SPM TPM
+  elseif job.fstrength == 2 % hard TPM for small changes in plasticity/aging (used in cat_long_main)
+    job.localsmooth  = 0.5;   % this filters only within the tissue PVE range and distribute the local tissue amount more equaly
     job.median       = 0.5;   % the median remove more details als localsmooth
-    job.smoothness   = 0.5;   % this is the main weight of the Gaussian smoothing filter scsize                          
-    job.defTPMmix    = 0.01;  % only very low amount of the standard SPM TPM 
-  elseif job.fstrength == 3 % medium changes in aging (default)            
-    job.localsmooth  = 1;      
+    job.smoothness   = 0.5;   % this is the main weight of the Gaussian smoothing filter scsize
+    job.defTPMmix    = 0.01;  % only very low amount of the standard SPM TPM
+  elseif job.fstrength == 3 % soft TPM for medium changes in aging/development
+    job.localsmooth  = 1;
     job.median       = 1;
-    job.smoothness   = 2;                            
-    job.defTPMmix    = 0.05;       
-  elseif job.fstrength == 4 % soft TPM for strong changes in development
+    job.smoothness   = 2;
+    job.defTPMmix    = 0.05;
+  elseif job.fstrength == 4 % soft TPM for large changes in development (only more SPM TPM than 3)
     job.localsmooth  = 1;      
     job.median       = 1;
     job.smoothness   = 2;                             

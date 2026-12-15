@@ -221,6 +221,29 @@ longTPM.help = {
 'Use longitudinal TPM from average image.'
 };
 
+% Filter strength of the longitudinal TPM (see cat_long_createTPM). Level 2
+% has been used for all longitudinal models since r1927 and is still the
+% default. The option allows tests of smoother TPMs, e.g. for development.
+longTPMfstrength        = cfg_menu;
+longTPMfstrength.tag    = 'longTPMfstrength';
+longTPMfstrength.name   = 'Filter strength of longitudinal TPM';
+longTPMfstrength.labels = {
+  'Very small (plasticity)'
+  'Small (plasticity/aging)'
+  'Medium (aging/development)'
+  'Strong (development)'};
+longTPMfstrength.values = {1 2 3 4};
+longTPMfstrength.val    = {2};
+longTPMfstrength.hidden = expert<1;
+longTPMfstrength.help   = {
+ ['Filter strength of the longitudinal TPM that is created from the average image and used for the segmentation of the time points (only if "Use longitudinal TPM from avg image" is enabled). ' ...
+  'Stronger filtering results in a smoother TPM that is less specific to the subject and allows larger deviations of the time points from the average. ' ...
+  'The settings "Medium" and "Strong" only differ in the amount of the SPM TPM that is mixed in (5% vs. 10%). ']
+  ''
+  'The default setting "Small" is used for all longitudinal models. Other settings have not been evaluated for the longitudinal models and should be checked carefully. '
+  ''
+};
+
 printlong         = cfg_menu;
 printlong.tag     = 'printlong';
 printlong.name    = 'Create CAT long report';
@@ -403,7 +426,7 @@ else
   
   delete_temp.hidden = expert<1;
   
-  long.val  = {datalong,longmodel,enablepriors,prepavg,bstr,avgLASWMHC,nproc,opts,extopts,avgseg,output,ROI,longTPM,modulate,dartel,printlong,delete_temp};
+  long.val  = {datalong,longmodel,enablepriors,prepavg,bstr,avgLASWMHC,nproc,opts,extopts,avgseg,output,ROI,longTPM,longTPMfstrength,modulate,dartel,printlong,delete_temp};
   
 % does not yet work! 
 % long.vout = @vout_long;

@@ -2055,7 +2055,7 @@ function createTPM = conf_createTPM(data,expert,name,outdir)
   
   % main
   createTPM        = cfg_exbranch;
-  createTPM.tag    = 'createTPMlong';
+  createTPM.tag    = 'createTPM';
   createTPM.name   = 'TPM creation';
   createTPM.val    = {files, opt, write};
   createTPM.prog   = @cat_vol_createTPM;
@@ -2092,15 +2092,19 @@ function createTPMlong = conf_createTPMlong(data,expert)
   fstrength.name       = 'Filtermodel';
   fstrength.labels     = {
     'very small (plasticity)'
-    'small (plasticty/aging)'
+    'small (plasticity/aging)'
     'medium (aging/development)'
     'strong (development)'};
   fstrength.values     = {1 2 3 4};
-  fstrength.val        = {1};
+  fstrength.val        = {2}; % as used in the longitudinal preprocessing (cat_long_main)
   fstrength.help       = {
-    ['Main filter control parameter with 4 settings, (1) very small for variations in plasticity, ' ...
-     '(2) small for changes in pasticity/short time aging, (3) medium for changes in long-time aging '...
-     'and short-time development, and (3) strong for large variations in long-time development. '] 
+    ['Main filter control parameter with 4 settings: (1) very small for variations in plasticity, ' ...
+     '(2) small for changes in plasticity/short-time aging, (3) medium for changes in long-time aging '...
+     'and short-time development, and (4) strong for large variations in long-time development. ' ...
+     'Stronger filtering results in a smoother TPM that is less specific to the subject and allows larger deviations of the time points from the average. ' ...
+     'The settings 3 and 4 only differ in the amount of the SPM TPM that is mixed in (5% vs. 10%). ']
+     ''
+     'The longitudinal preprocessing uses setting 2 for all longitudinal models (see the expert option "Filter strength of longitudinal TPM" there). '
      ''
   };
 
@@ -5216,15 +5220,15 @@ return;
 
 %_______________________________________________________________________
 function dep = vout_createTPMlong(varargin)
-  dep            = cfg_dep;
-  dep.sname      = 'Longitudinal TPMs';
-  dep.src_output = substruct('.','tpm','()',{':'});
-  dep.tgt_spec   = cfg_findspec({{'filter','image','strtype','e'}});
+  dep(1)            = cfg_dep;
+  dep(1).sname      = 'Longitudinal TPMs';
+  dep(1).src_output = substruct('.','tpm','()',{':'});
+  dep(1).tgt_spec   = cfg_findspec({{'filter','image','strtype','e'}});
 
-  dep            = cfg_dep;
-  dep.sname      = 'Longitudinal TPMs Tissues';
-  dep.src_output = substruct('.','tpmtiss','()',{':'},'()',{':'});
-  dep.tgt_spec   = cfg_findspec({{'filter','image','strtype','e'}});  
+  dep(2)            = cfg_dep;
+  dep(2).sname      = 'Longitudinal TPMs Tissues';
+  dep(2).src_output = substruct('.','tpmtiss','()',{':'},'()',{':'});
+  dep(2).tgt_spec   = cfg_findspec({{'filter','image','strtype','e'}});
 return;
 
 %_______________________________________________________________________
