@@ -134,8 +134,8 @@ end
 % =========================================================================
 function [P,names] = reportDesigns(job)
 %reportDesigns. Files and names of the designs of opts.reportfig.design:
-%  'study' is the colormap.json of the study directory (directory of the
-%  study JSON job.dataset.study, e.g. DCM2BIDS/studies/DZPG) or the bright
+%  'study' is the colormap.json of the study directory (job.dataset.studydir,
+%  e.g. DCM2BIDS/studies/DZPG, see cat_io_dcm2bids_study) or the bright
 %  CAT design without it, other names are designs of DCM2BIDS/colormaps
 %  (CAT_bright, CAT_dark), and unknown names the bright CAT design. The
 %  name of a design (of the PDF file) is its Name field (e.g. DZPG_bright).
@@ -143,8 +143,7 @@ function [P,names] = reportDesigns(job)
   P  = {};
   for d = reshape(cellstr(job.opts.reportfig.design),1,[])
     if strcmp(d{1},'study')
-      p = ''; if isfield(job,'dataset') && isfield(job.dataset,'study'), p = char(job.dataset.study); end
-      if ~isempty(p), p = fullfile(fileparts(p),'colormap.json'); end
+      St = cat_io_dcm2bids_study('ofJob',job); p = St.colormap;
       if isempty(p) || ~exist(p,'file'), p = fullfile(Pd,'CAT_bright.json'); end
     else
       p = fullfile(Pd,[d{1} '.json']);
@@ -158,7 +157,7 @@ function [P,names] = reportDesigns(job)
   P = unique(P,'stable'); names = cell(size(P));
   for di = 1:numel(P)
     [pth,names{di}] = fileparts(P{di});
-    if strcmp(names{di},'colormap'), [~,names{di}] = fileparts(pth); end % (study directory)
+    if startsWith(names{di},'colormap'), [~,names{di}] = fileparts(pth); end % (study directory)
     try J = jsondecode(fileread(P{di})); if isfield(J,'Name') && ~isempty(J.Name), names{di} = char(J.Name); end, end %#ok<TRYNC>
     names{di} = regexprep(names{di},'[^\w-]','');
   end

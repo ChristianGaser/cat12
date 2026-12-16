@@ -6,13 +6,9 @@
 matlabbatch{1}.spm.tools.cat.dcm2bids.data = {'/Volumes/WDE20TB/DZPG/DCM/DCM_NKI'};
 matlabbatch{1}.spm.tools.cat.dcm2bids.outdir = {'/Volumes/WDE20TB/DZPG'};
 matlabbatch{1}.spm.tools.cat.dcm2bids.subdir = 'NKI-RS';
-matlabbatch{1}.spm.tools.cat.dcm2bids.dataset.study = {'/Users/dahnke/Documents/MATLAB/spm/toolbox/CAT/DCM2BIDS/studies/template/study.json'};
-matlabbatch{1}.spm.tools.cat.dcm2bids.dataset.README = {'/Users/dahnke/Documents/MATLAB/spm/toolbox/CAT/DCM2BIDS/studies/template/readme.txt'};
+% study directory: copy of DCM2BIDS/studies/NKI-RS with the INDI table as phenotype_INDI.csv
+matlabbatch{1}.spm.tools.cat.dcm2bids.dataset.studydir = {'/Users/dahnke/Documents/MATLAB/spm/toolbox/CAT/DCM2BIDS/studies/NKI-RS'};
 matlabbatch{1}.spm.tools.cat.dcm2bids.dataset.Pprotocoldirs = {'/Users/dahnke/Documents/MATLAB/spm/toolbox/CAT/DCM2BIDS/protocols/NKI-RS'};
-matlabbatch{1}.spm.tools.cat.dcm2bids.dataset.phenotypicdict = {'/Users/dahnke/Documents/MATLAB/spm/toolbox/CAT/DCM2BIDS/studies/phenotype_dictionary.json'};
-matlabbatch{1}.spm.tools.cat.dcm2bids.dataset.phenotypic = {'/Volumes/WDE20TB/DZPG/DCM/DCM_NKI/NKI-RS_phenotype2.csv'};
-matlabbatch{1}.spm.tools.cat.dcm2bids.dataset.phenotypickeys = [];
-matlabbatch{1}.spm.tools.cat.dcm2bids.dataset.Pcenterdict = {''};
 matlabbatch{1}.spm.tools.cat.dcm2bids.opts.ProtocolFileName = 1;
 matlabbatch{1}.spm.tools.cat.dcm2bids.opts.anonymize = 1;
 matlabbatch{1}.spm.tools.cat.dcm2bids.opts.tolerance = 0.5;

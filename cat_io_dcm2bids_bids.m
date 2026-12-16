@@ -36,7 +36,7 @@ function varargout = cat_io_dcm2bids_bids(action,varargin)
 %    cat_io_dcm2bids_bids('removeParticipants',Ptsv,subs)
 %    sources = cat_io_dcm2bids_bids('getBIDSsources',roots)
 %    cat_io_dcm2bids_bids('writeDatasetFiles',Pbids,job,sources,convver)
-%    cat_io_dcm2bids_bids('checkStudy',ds)
+%    cat_io_dcm2bids_bids('checkStudy',S)  (S: study of cat_io_dcm2bids_study)
 %    cat_io_dcm2bids_bids('writeProtocols',Pbids,Pp,Ptbldir[,level])
 %    cat_io_dcm2bids_bids('gzipunzipOutputdata',Poutdir,opts)
 %    ver = cat_io_dcm2bids_bids('namingVersion')
@@ -661,7 +661,14 @@ function writeParticipantTSV(P,Pparticipants,anon)
       end
     end
   end
+  % unknown values as n/a (BIDS) and the age with the decimals of the
+  % anonymization level (e.g. 24.1 for level 1)
   Tparticipants(cellfun('isempty',Tparticipants)) = {'n/a'}; 
+  Tparticipants(cellfun(@(v) isnumeric(v) && isscalar(v) && isnan(v),Tparticipants)) = {'n/a'}; 
+  ac = find(strcmp(Tparticipants(1,:),'age'),1);
+  for ri = 2:size(Tparticipants,1)
+    if ~isempty(ac) && isnumeric(Tparticipants{ri,ac}), Tparticipants{ri,ac} = sprintf('%0.*f',max(0,2-anon),Tparticipants{ri,ac}); end
+  end
   [~,so] = sort(cellfun(@(x) char(string(x)), Tparticipants(2:end,1), 'UniformOutput', false)); % by ID (columns can have mixed types)
   Tparticipants(2:end,:) = Tparticipants(so+1,:); 
 
@@ -773,11 +780,12 @@ end
 % =========================================================================
 function writeDatasetFiles(Pbids, job, sources, convver)
 %writeDatasetFiles. BIDS dataset files of the BIDS directory Pbids: 
-%  dataset_description.json (from the study JSON job.dataset.study, see
-%  studyDescription, with automatic BIDSVersion, DatasetType, and
-%  GeneratedBy), README.md (head from the job.dataset.README text file with
-%  "<Name>" replaced by the dataset name, extended by the README files of
-%  imported BIDS datasets),
+%  dataset_description.json (from the study JSON of the study directory
+%  with the list fields of the sub-studies of the BIDS dataset, see
+%  studyDescription and cat_io_dcm2bids_study, with automatic BIDSVersion,
+%  DatasetType, and GeneratedBy), README.md (head from the README of the
+%  study with "<Name>" replaced by the dataset name and the READMEs of the
+%  sub-studies, extended by the README files of imported BIDS datasets),
 %  participants.json (description of the columns of participants.tsv), 
 %  .bidsignore (files of catDCM2BIDS that are not part of BIDS), and the
 %  dataset_description.json of the derivatives of catDCM2BIDS (BIDS 
@@ -788,8 +796,9 @@ function writeDatasetFiles(Pbids, job, sources, convver)
 %  (from the import information of the scans). 
   if ~exist('sources','var'), sources = struct('Name',{},'License',{},'README',{},'participants',{}); end
   if ~exist('convver','var'), convver = {}; end
-  ds = job.dataset;
-  S  = studyDescription(ds);
+  St    = cat_io_dcm2bids_study('ofJob',job);
+  names = cat_io_dcm2bids_study('bidsStudies',Pbids); % (sub-studies of the sessions files)
+  S     = studyDescription(St,names);
 
   % dataset_description.json (only non-empty fields, the automatic fields
   % first and the fields of the study in their order)
@@ -816,14 +825,9 @@ function writeDatasetFiles(Pbids, job, sources, convver)
   end
   cat_io_dcm2bids_helper('writeJSON',fullfile(Pbids,'dataset_description.json'), D); 
 
-  % README.md: head and the README files of imported BIDS datasets
-  Preadme = char(ds.README);
-  if ~isempty(Preadme) && exist(Preadme,'file')
-    txt = strrep(cat_io_dcm2bids_helper('readText',Preadme),'<Name>',D.Name);
-  else
-    txt = sprintf(['# %s\n\nBIDS dataset created by catDCM2BIDS (CAT), including the evaluation ' ...
-      'of the MRI protocols, anonymization, and quality control.\n'], D.Name); 
-  end
+  % README.md: head (study and sub-studies) and the README files of 
+  % imported BIDS datasets
+  txt = cat_io_dcm2bids_study('readme',St,D.Name,names);
   for si = 1:numel(sources)
     if ~isempty(sources(si).README)
       txt = sprintf('%s\n\n## %s\n\n%s\n', strtrim(txt), sources(si).Name, strtrim(sources(si).README)); 
@@ -879,28 +883,12 @@ function writeDatasetFiles(Pbids, job, sources, convver)
   end
 end
 % =========================================================================
-function S = studyDescription(ds)
-%studyDescription. Non-empty BIDS fields of the study JSON ds.study (e.g.
-%  DCM2BIDS/studies/template/study.json) without the fields with a leading
-%  underscore (comments), where BIDS fields of the job (ds.Name etc. of
-%  scripts and batches of former versions) replace the fields of the JSON.
-  S = struct();
-  Pstudy = ''; if isfield(ds,'study'), Pstudy = char(ds.study); end
-  if ~isempty(Pstudy)
-    if ~exist(Pstudy,'file')
-      cat_io_cprintf('warn','  Study JSON "%s" not found - no study description.\n',Pstudy);
-    else
-      try
-        S = jsondecode(cat_io_dcm2bids_helper('readText',Pstudy));
-      catch e
-        cat_io_cprintf('warn','  Study JSON "%s" is no valid JSON file (%s) - no study description.\n',Pstudy,e.message);
-      end
-    end
-  end
-  if ~isstruct(S) || ~isscalar(S), S = struct(); end
-  fn = fieldnames(S); S = rmfield(S,fn(strncmp(fn,'x_',2))); % "_..." fields (named "x_..." by jsondecode)
-  fn = setdiff(fieldnames(ds),{'Pprotocoldirs','Pcenterdict','study','README','phenotypic','phenotypickeys','phenotypicdict'});
-  for fi = 1:numel(fn), S.(fn{fi}) = ds.(fn{fi}); end
+function S = studyDescription(St,names)
+%studyDescription. Non-empty BIDS fields of the study JSON of the study St
+%  (see cat_io_dcm2bids_study, without fields with a leading underscore)
+%  with the list fields of its sub-studies names (default none).
+  if ~exist('names','var'), names = {}; end
+  S = cat_io_dcm2bids_study('description',St,names);
 
   % only non-empty fields (texts, lists of texts, and other values), where
   % the BIDS lists are also lists for a single text
@@ -916,35 +904,34 @@ function S = studyDescription(ds)
   end
 end
 % =========================================================================
-function checkStudy(ds)
-%checkStudy. Check of the study JSON and README of the job (ds =
-%  job.dataset) at the start of the batch, as they are only used at its
-%  end: missing or invalid files (see studyDescription), fields that are no
-%  BIDS fields of the dataset_description.json (e.g. "Author" instead of
-%  "Authors"), and licenses without SPDX identifier (e.g. "CC BY-NC" is
-%  written as CC-BY-NC-4.0, see licenseSPDX).
-  S = studyDescription(ds);
-  Pstudy = ''; if isfield(ds,'study'), Pstudy = spm_file(char(ds.study),'filename'); end
+function checkStudy(St)
+%checkStudy. Check of the study JSONs of the study St (study directory and
+%  sub-studies, see cat_io_dcm2bids_study) at the start of the batch, as
+%  they are only used at its end: fields that are no BIDS fields of the
+%  dataset_description.json (e.g. "Author" instead of "Authors"), and 
+%  licenses without SPDX identifier (e.g. "CC BY-NC" is written as 
+%  CC-BY-NC-4.0, see licenseSPDX).
+  P = [{St.study} {St.substudies.study}]; P = P(~cellfun('isempty',P));
   bids = [{'Name','BIDSVersion','HEDVersion','DatasetLinks','DatasetType','License','Acknowledgements', ...
     'HowToAcknowledge','DatasetDOI','GeneratedBy','SourceDatasets'} bidsLists];
-  for f = setdiff(fieldnames(S),bids)'
-    sim = bids(strcmpi(bids,[f{1} 's']) | strcmpi(strcat(bids,'s'),f{1}) | strncmpi(bids,f{1},max(4,numel(f{1}) - 2)));
-    if isempty(sim), hint = ''; else, hint = sprintf(' (%s?)',strjoin(sim,', ')); end
-    cat_io_cprintf('warn','  Study JSON %s: "%s" is no BIDS field of the dataset_description.json%s.\n',Pstudy,f{1},hint);
-  end
-  if isfield(S,'License')
-    known = {'CC0-1.0','PDDL-1.0','ODC-BY-1.0','CC-BY-4.0','CC-BY-SA-4.0','CC-BY-NC-4.0'};
-    spdx  = licenseSPDX(S.License);
-    if ~any(strcmp(known,spdx))
-      cat_io_cprintf('warn',['  Study JSON %s: unknown license "%s" (written as given and treated as most ' ...
-        'restrictive, see the SPDX identifiers, e.g. %s).\n'],Pstudy,S.License,strjoin(known,', '));
-    elseif ~strcmp(spdx,S.License)
-      fprintf('  Study JSON %s: license "%s" is written as "%s".\n',Pstudy,S.License,spdx);
+  for pi = 1:numel(P)
+    S = studyDescription(struct('study',P{pi},'substudies',struct('name',{},'study',{})));
+    Pstudy = strrep(regexprep(P{pi},['^' regexptranslate('escape',[St.dir filesep])],''),'\','/');
+    for f = setdiff(fieldnames(S),bids)'
+      sim = bids(strcmpi(bids,[f{1} 's']) | strcmpi(strcat(bids,'s'),f{1}) | strncmpi(bids,f{1},max(4,numel(f{1}) - 2)));
+      if isempty(sim), hint = ''; else, hint = sprintf(' (%s?)',strjoin(sim,', ')); end
+      cat_io_cprintf('warn','  Study JSON %s: "%s" is no BIDS field of the dataset_description.json%s.\n',Pstudy,f{1},hint);
     end
-  end
-  Preadme = ''; if isfield(ds,'README'), Preadme = strtrim(char(ds.README)); end
-  if ~isempty(Preadme) && ~exist(Preadme,'file')
-    cat_io_cprintf('warn','  Study README "%s" not found - standard text.\n',Preadme);
+    if isfield(S,'License')
+      known = {'CC0-1.0','PDDL-1.0','ODC-BY-1.0','CC-BY-4.0','CC-BY-SA-4.0','CC-BY-NC-4.0'};
+      spdx  = licenseSPDX(S.License);
+      if ~any(strcmp(known,spdx))
+        cat_io_cprintf('warn',['  Study JSON %s: unknown license "%s" (written as given and treated as most ' ...
+          'restrictive, see the SPDX identifiers, e.g. %s).\n'],Pstudy,S.License,strjoin(known,', '));
+      elseif ~strcmp(spdx,S.License)
+        fprintf('  Study JSON %s: license "%s" is written as "%s".\n',Pstudy,S.License,spdx);
+      end
+    end
   end
 end
 % =========================================================================

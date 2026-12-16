@@ -207,6 +207,16 @@ function R = processScans(C,Psnr,convmsg)
           dt = sbrefOf(Pdirfi,Vjson{sci}); 
           if ~isempty(dt), Vjson{sci}.ProtocolName = sprintf('%s %s SBRef',Vjson{sci}.ProtocolName,dt); end
         end
+      else
+        % without image (JSON-only outputs): image dimensions and voxel size
+        % of the DICOM headers (read once, see dicomGeometry in
+        % cat_io_dcm2bids_importDCM) for the protocol test (e.g. the volumes
+        % of the fallback protocols), the tables, and the BIDS sidecar
+        G = cat_io_dcm2bids_importDCM('dicomGeometry',Pjson{fscni},Vjson{sci}); 
+        if ~isempty(G)
+          Vjson{sci}.Dimensions = reshape(G.Dimensions,1,[]);
+          Vjson{sci}.VoxelSize  = reshape(G.VoxelSize,1,[]);
+        end
       end
 
       % process each scan only once, i.e., the same series (and dcm2niix 
@@ -511,21 +521,23 @@ function R = processScans(C,Psnr,convmsg)
               ['catDCM2BIDSqc_denoisedavg_' spm_file(BIDSfile{sci},'basename')]), job.opts);
           end
 
-          % protocol fit measure and rating (not part of the SQR) and the 
-          % protocol test (DICOM protocol name, closest protocol, status, and 
-          % deviations) in the QC JSON of the scan (see testProtocols in 
-          % cat_io_dcm2bids_protocols and cat_io_dcm2bids_report) 
-          if ~isnan(PT.PFM)
-            Pqcj = fullfile(BIDSpathd{sci},['catDCM2BIDSqc_' spm_file(BIDSfile{sci},'basename') '.json']); 
-            if exist(Pqcj,'file'), J = cat_io_json(Pqcj); else, J = struct(); end
-            J.qualitymeasures.PFM = PT.PFM; J.qualityrating.PFR = PT.PFR; 
-            J.protocol = struct('ProtocolName',Vjson{sci}.ProtocolName,'SeriesNumber',Vjson{sci}.SeriesNumber, ...
-              'protocol',PT.protocol, ...
-              'status',PT.status,'deviations',{cellfun(@(f,v,p) sprintf('%s: %s (%s)',f,v,p), ...
-              PT.deviations(:,1),PT.deviations(:,2),PT.deviations(:,3),'UniformOutput',false)}); 
-            if ~exist(BIDSpathd{sci},'dir'), mkdir(BIDSpathd{sci}); end
-            cat_io_json(Pqcj,J); 
-          end
+        end
+
+        % protocol fit measure and rating (not part of the SQR) and the 
+        % protocol test (DICOM protocol name, closest protocol, status, and 
+        % deviations) in the QC JSON of the scan (see testProtocols in 
+        % cat_io_dcm2bids_protocols and cat_io_dcm2bids_report), also for 
+        % output 1 (only JSON), i.e. the report tables have the PFR 
+        if ~isnan(PT.PFM)
+          Pqcj = fullfile(BIDSpathd{sci},['catDCM2BIDSqc_' spm_file(BIDSfile{sci},'basename') '.json']); 
+          if exist(Pqcj,'file'), J = cat_io_json(Pqcj); else, J = struct(); end
+          J.qualitymeasures.PFM = PT.PFM; J.qualityrating.PFR = PT.PFR; 
+          J.protocol = struct('ProtocolName',Vjson{sci}.ProtocolName,'SeriesNumber',Vjson{sci}.SeriesNumber, ...
+            'protocol',PT.protocol, ...
+            'status',PT.status,'deviations',{cellfun(@(f,v,p) sprintf('%s: %s (%s)',f,v,p), ...
+            PT.deviations(:,1),PT.deviations(:,2),PT.deviations(:,3),'UniformOutput',false)}); 
+          if ~exist(BIDSpathd{sci},'dir'), mkdir(BIDSpathd{sci}); end
+          cat_io_json(Pqcj,J); 
         end
 
         % anonymize and save json file

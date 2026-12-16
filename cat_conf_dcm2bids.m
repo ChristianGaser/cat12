@@ -124,22 +124,6 @@ function dcm2bids = cat_conf_dcm2bids(expert)
     'for the setup of own protocols. ']
     };
 
-  % select files with center information 
-  % automatic naming based on the site name and scanner field strength.
-  centerdict          = cfg_files;
-  centerdict.tag      = 'Pcenterdict';
-  centerdict.name     = 'Center Dictionary File (expert)';
-  centerdict.filter   = 'any';
-  centerdict.ufilter  = 'site.*\.json$';
-  centerdict.val      = {{''}};
-  centerdict.num      = [0 Inf];
-  centerdict.hidden   = true;
-  centerdict.help     = {
-    ['JSON file with the sites of the scanners (DeviceSerialNumber): site abbreviation of the BIDS labels, ' ...
-     'optional siteID of the anonymized BIDS, and optional color in the report figure. ' ...
-     'Template and details: DCM2BIDS/studies/template/sites.json and DCM2BIDS/readme.txt. ']
-    ''
-    };
     
 
 
@@ -201,7 +185,8 @@ function dcm2bids = cat_conf_dcm2bids(expert)
     output.help      = {
       ['Use option 0 to import a subset of the data without running further processing and BIDS output ' ...
       'to get an overview of the used protocols and prepare your own protocol filter sets. '] 
-      'Option 1 exports the sidecars (JSON) of all scans to BIDS, i.e. without images. ' 
+      ['Option 1 exports the sidecars (JSON) of all scans to BIDS, i.e. without images (image size and voxel size ' ...
+      'of the DICOM headers, protocol test in the derivatives). '] 
       ['Options 2 and 3 export the scans with a conform or semiconform protocol (protocol fit rating PFR of at most 4.5) ' ...
       'and the scans of a broad fallback protocol (T1w, T2w, FLAIR, BOLD, and DWI, see DCM2BIDS/protocols/nonconform) ' ...
       'with "nonconform" in the acq label. Options 4 and 5 export all scans (BIDS directory with "-nonconform"). ']
@@ -285,10 +270,10 @@ function dcm2bids = cat_conf_dcm2bids(expert)
   agelimit.val      = {def.opts.agelimit};
   agelimit.hidden   = expert < 1;
   agelimit.help     = {
-   ['Age range [min max] of the sessions in years. Sessions outside the range or without age are not processed ' ...
-    '(listed as warning and in the table catDCM2BIDSdb-tables/excluded_sessions), e.g. the age 0 of many DICOMs is ' ...
-    'an undefined age, and the preprocessing of infants below one year is not robust enough for most studies. ' ...
-    '[-Inf Inf] keeps all sessions (also sessions without age). ']
+   ['Age range [min max] of the sessions in years. Sessions outside the range are not processed (listed as ' ...
+    'warning and in the table catDCM2BIDSdb-tables/excluded_sessions), as the preprocessing of infants below one ' ...
+    'year is not robust enough for most studies. Sessions without age (also age 0 or below, e.g. the undefined ' ...
+    'age of many DICOMs) are processed with unknown age. [-Inf Inf] keeps all sessions. ']
     ''
     };
 
@@ -842,88 +827,34 @@ function dcm2bids = cat_conf_dcm2bids(expert)
  
 
 
-  % dataset description (dataset_description.json, README.md) and phenotypic 
-  % data of the study (templates and examples of DCM2BIDS/studies)
+  % study directory with the files of the study (see cat_io_dcm2bids_study)
   % =======================================================================
-  dsstudy          = cfg_files;
-  dsstudy.tag      = 'study';
-  dsstudy.name     = 'Study JSON';
-  dsstudy.filter   = 'any';
-  dsstudy.ufilter  = '.*\.(json|JSON)$';
-  dsstudy.num      = [0 1];
-  dsstudy.val      = {def.dataset.study};
-  dsstudy.help     = {
-   ['JSON file with the description of the BIDS dataset (dataset_description.json, e.g. Name, License, Authors, ' ...
-    'Acknowledgements, and Funding). Copy DCM2BIDS/studies/template/study.json (or the file of an example study, ' ...
-    'e.g. studies/ADNI4) to your study, fill in the fields, and select it here. Empty fields are not written. ' ...
-    'An optional colormap.json in the same directory defines the design of the report figure (e.g. studies/DZPG). ']
-    };
-
-  dsreadme         = cfg_files;
-  dsreadme.tag     = 'README';
-  dsreadme.name    = 'Study README';
-  dsreadme.filter  = 'any';
-  dsreadme.ufilter = '.*\.(txt|md|TXT|MD)$';
-  dsreadme.num     = [0 1];
-  dsreadme.val     = {def.dataset.README};
-  dsreadme.help    = {
-   ['Text file (txt/md) with the description of the study for the README.md of the BIDS dataset ("<Name>" is ' ...
-    'replaced by the name of the dataset). Copy DCM2BIDS/studies/template/readme.txt to your study and extend it. ']
-    };
-
-  % phenotypic data of the sessions (see cat_io_dcm2bids_phenotypic)
-  dspheno          = cfg_files;
-  dspheno.tag      = 'phenotypic';
-  dspheno.name     = 'Phenotypic data tables';
-  dspheno.filter   = 'any';
-  dspheno.ufilter  = '.*\.(csv|tsv|CSV|TSV)$';
-  dspheno.num      = [0 Inf];
-  dspheno.val      = {{''}};
-  dspheno.help     = {
-   ['CSV/TSV tables with data of the sessions (e.g. group, diagnosis, or scores) that are added to the BIDS sessions ' ...
-    'files. The rows are matched to the sessions by their key columns (participantID, name, birth date, scan date, ' ...
-    'or visit), which are not exported, but please check the other columns for personal data. Key values can be ' ...
-    'patterns, e.g. a first row with "*" gives the defaults of all sessions. ']
+  studydir          = cfg_files;
+  studydir.tag      = 'studydir';
+  studydir.name     = 'Study Directory';
+  studydir.filter   = 'dir';
+  studydir.ufilter  = '.*';
+  studydir.val      = {def.dataset.studydir};
+  studydir.num      = [0 1];
+  studydir.help     = {
+   ['Directory with the files of the study (only the latest version <name>_yyyymmdd of each file is used): ' ...
+    'study.json (dataset_description.json), readme.txt (README.md), phenotype*.csv/tsv (phenotypic data of the ' ...
+    'sessions), and optional sites.json (sites of the scanners), colormap.json and logo.png (design of the reports). ' ...
+    'Subdirectories with own study.json, readme.txt, or phenotype tables are sub-studies of a project (e.g. ' ...
+    'DZPG/JE7), whose sessions are given by the studyName of the tables. Without directory, a standard description ' ...
+    'is used. ']
     ''
-   ['See DCM2BIDS/studies/template/phenotype.csv (with its column description phenotype.json) and ' ...
-    'DCM2BIDS/readme.txt for the matching rules. ']
-    };
-
-  dsphenodict         = cfg_files;
-  dsphenodict.tag     = 'phenotypicdict';
-  dsphenodict.name    = 'Phenotype dictionary';
-  dsphenodict.filter  = 'any';
-  dsphenodict.ufilter = '.*\.(json|JSON)$';
-  dsphenodict.num     = [0 1];
-  dsphenodict.val     = {def.dataset.phenotypicdict};
-  dsphenodict.hidden  = expert<1;
-  dsphenodict.help    = {
-   ['JSON file for a common coding of the phenotypic tables of different studies, i.e. column names and values are ' ...
-    'renamed (e.g. gender -> sex, weiblich -> F, CN -> NC). The default DCM2BIDS/studies/phenotype_dictionary.json ' ...
-    'covers organizationName, studyName, participantGroup, sex, and handedness (copy and extend it if required). ']
-    };
-
-  dsphenokeys         = cfg_entry;
-  dsphenokeys.tag     = 'phenotypickeys';
-  dsphenokeys.name    = 'Key columns of the phenotypic tables';
-  dsphenokeys.strtype = 'n';
-  dsphenokeys.num     = [0 Inf];
-  dsphenokeys.val     = {def.dataset.phenotypickeys};
-  dsphenokeys.hidden  = true; 
-  dsphenokeys.help    = {
-   ['Numbers of the key columns of the phenotypic data tables for the matching to the sessions, e.g. 1:3 for name, ' ...
-    'surname, and scan date. Empty: detection of the key columns by their names (see the help of the tables). ' ...
-    'Key columns with other names are dates (scan or birth date), visits (numbers up to 99), or names. ']
+   ['Copy DCM2BIDS/studies/template (empty files) to your study, see DCM2BIDS/studies/example and the studies ' ...
+    'ADNI4, DZPG, and NKI. The tables contain personal data, i.e. keep the study directory private. ']
     };
 
   dataset          = cfg_branch;
   dataset.tag      = 'dataset';
   dataset.name     = 'Study setup';
-  dataset.val      = {dsstudy, dsreadme, protocoldir, dsphenodict, dspheno, dsphenokeys, centerdict};
+  dataset.val      = {studydir, protocoldir};
   dataset.help     = {
-   ['MRI protocols, description, and phenotypic data of the study, i.e. the tested protocols, the ' ...
-    'dataset_description.json and README.md of the BIDS dataset, and the data of the sessions. Templates and ' ...
-    'examples (ADNI4, DZPG, NKI) are given in DCM2BIDS/protocols and DCM2BIDS/studies (see DCM2BIDS/readme.txt). ']};
+   ['Study directory (description, phenotypic data, sites, and design of the study and its sub-studies) and the ' ...
+    'tested MRI protocols. See DCM2BIDS/readme.txt. ']};
 
 
   % main fields

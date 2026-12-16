@@ -25,9 +25,10 @@ Directories and files
     NKI-RS/                   NKI Rockland Sample, initial release (NKI-RS1, with icon)
     NKI-TRT/                  NKI-RS multiband test-retest pilot (with icon)
     nonconform/               broad fallback protocols of all vendors (used automatically)
-  studies/                    study files (Study setup > Study JSON, README, phenotypic data)
-    template/                 empty template (default) with a filled example
-    ADNI4/, DZPG/, NKI-RS/,   example studies (DZPG and NKI with the design of the
+  studies/                    study directories (Study setup > Study Directory)
+    template/                 empty files (copy to start a study)
+    example/                  filled example project with the sub-study EX1
+    ADNI4/, DZPG/, NKI-RS/,   studies (DZPG and NKI with the design of the
     NKI-TRT/                  report figure and logo)
     phenotype_dictionary.json common coding of the phenotypic tables (default)
   colormaps/                  CAT designs of the report figure (bright and dark)
@@ -119,7 +120,8 @@ the report figure (otherwise the CAT icon, e.g. protocols/DZPG3T/icon.png).
 
 studies/
 --------
-One directory per study with the files of the Study setup:
+One directory per study (Study setup > Study Directory) with the files of
+the study, which are found automatically by their names:
 
   study.json      dataset_description.json of the BIDS dataset (Name, License,
                   Authors, Acknowledgements, HowToAcknowledge, Funding,
@@ -130,23 +132,57 @@ One directory per study with the files of the Study setup:
                   identifier (e.g. CC0-1.0, CC-BY-4.0, CC-BY-NC-4.0) or
                   empty (e.g. data use agreement)
   readme.txt      head of the README.md of the BIDS dataset ("<Name>" is
-                  replaced by the name of the dataset)
-  phenotype.csv   phenotypic data of the sessions (Phenotypic data tables)
-  phenotype.json  description of its columns (BIDS-like sidecar)
+                  replaced by the name of the dataset, also readme.md)
+  phenotype*.csv  phenotypic data of the sessions (Phenotypic data tables,
+                  all phenotype*.csv|tsv files, e.g. phenotype_clinical.csv)
+  phenotype*.json description of their columns (BIDS-like sidecar)
+  phenotype_dictionary.json  optional, replaces the CAT dictionary
+  sites.json      optional site dictionary of the scanners
   colormap.json   optional design of the report figure (see colormaps/)
   logo.png        optional logo of the design
-  sites.json      optional site dictionary of the scanners (scripts only)
+  <lang>.json     optional texts of the participant report
+  <name>/         sub-studies (see below)
 
-template/ is the default with an empty study.json and a short readme.txt,
-a filled study_example.json, an example table phenotype.csv, and an example
-site dictionary sites.json. Copy template/ (or an example study) to your
-study directory, fill in the files, and select them in the Study setup.
+Versions: a file can have the date of its version at the end of its name,
+<name>_yyyymmdd.<ext> (e.g. study_20261216.json, phenotype_clinical_
+20261216.csv), and only the latest version of each name is used (a file
+without date is the oldest version), i.e. former versions can stay in the
+directory. The files used by a run (and changes to the former run, e.g.
+changed site entries that change BIDS labels) are given in the log and in
+<output>/catDCM2BIDSdb/catDCM2BIDSstudy.json. The study directory contains
+personal data (phenotypic tables), i.e. keep it private.
+
+Sub-studies: a project (e.g. DZPG) can have studies (e.g. JE1, JE7) as
+subdirectories with their own study.json, readme.txt, and phenotype*.csv
+(only these files; directories starting with "_" or "." and directories
+without these files are ignored, e.g. _old or flyer). The sessions of a
+sub-study are given by the column studyName of the phenotypic tables
+(several sub-studies separated by ";", e.g. JE1;JE7):
+  - The rows of the tables of a sub-study directory get its name as
+    studyName (if empty), where only rows with a participant key are used
+    (participantID, PatientID, name, or birth date, also patterns such as
+    JE7_*, but not only "*"), i.e. a sub-study table cannot claim all
+    sessions. Sub-study values replace the values of the project tables.
+  - The dataset_description.json is the project study.json with the
+    Funding, EthicsApprovals, and ReferencesAndLinks of the sub-studies of
+    the BIDS dataset, and the README.md has a section "Studies" with their
+    readme.txt.
+  - The participant report gives the Name and link of the sub-study of the
+    session (otherwise the database name) and the Name of the project.
+
+template/ has empty files (an empty study.json, a short readme.txt, a table
+with the header of phenotype.csv, and an empty sites.json), example/ a
+filled project with a sub-study EX1. Copy template/ (or a study) to your
+study directory, fill in the files, and select the directory in the Study
+setup.
 
 Phenotypic tables (CSV/TSV): one row per session or participant, matched to
 the sessions by the key columns participantID (the DICOM PatientID, not the
 BIDS label), name/surname (words of the DICOM PatientName), birth date,
-scandate, or visit, which are not exported. All other columns are added to
-the BIDS sessions files, i.e. please check them for personal data.
+scandate, or visit, which are not exported. Key columns with other names
+are given by the field KeyColumns of the sidecar (names or numbers, e.g.
+"KeyColumns": [1,2,3]). All other columns are added to the BIDS sessions
+files, i.e. please check them for personal data.
   - Rows without scan date or visit are given to all sessions of the
     participant (also of several scanners).
   - Key values can be patterns: "*", wildcards (e.g. 002_S_* or Muster*), a
@@ -159,14 +195,18 @@ the BIDS sessions files, i.e. please check them for personal data.
   - Dates as yyyy-mm-dd, yyyymmdd, dd.mm.yyyy, or dd/mm/yyyy (with optional
     time).
   - The match of each row is given in the private table
-    <output>/catDCM2BIDSdb-tables/phenotypic_<table>.csv.
+    <output>/catDCM2BIDSdb-tables/phenotypic_<table>.csv (<table> is the
+    file name without version, with the sub-study as prefix, e.g.
+    JE7_phenotype).
+  - The data of tables that are no longer in the study directory are
+    removed from the database.
 
 phenotype_dictionary.json renames the columns and recodes the values of all
 tables to a common coding (e.g. gender -> sex, weiblich -> F, CN -> NC).
 Numbers are only recoded by the coding of each table, i.e. by its header
 (e.g. "SEX (male = 1, female = 2)") or by the Levels of its JSON sidecar.
 
-sites.json (site dictionary, job.dataset.Pcenterdict) has one entry per
+sites.json (site dictionary) has one entry per
 scanner (DeviceSerialNumber) with
   - InstitutionAbbreviation: site abbreviation of the BIDS labels (e.g. JE),
   - siteID (optional): site code of the anonymization level 2 without
@@ -187,8 +227,8 @@ all scanners of the database.
 
 colormaps/
 ----------
-The report figure uses the colormap.json of the study directory (directory
-of the Study JSON, e.g. studies/DZPG), otherwise the bright CAT design
+The report figure uses the colormap.json of the study directory (e.g.
+studies/DZPG), otherwise the bright CAT design
 (colormaps/CAT_bright.json). The dark CAT design (CAT_dark) and several 
 designs are expert options (Options > Report figure). A design defines the
 logos (top left and right, files relative to the design file or to the CAT
@@ -263,10 +303,8 @@ of the data, i.e. the License stays empty):
   S = '/data/ADNI4/study'; copyfile(fullfile(D,'studies','ADNI4'),S);
   job.data                  = {'/data/ADNI4/DICOM'};
   job.outdir                = {'/data/ADNI4'};
+  job.dataset.studydir      = {S};
   job.dataset.Pprotocoldirs = {fullfile(D,'protocols','ADNI4')};
-  job.dataset.study         = {fullfile(S,'study.json')};
-  job.dataset.README        = {fullfile(S,'readme.txt')};
-  job.dataset.phenotypic    = {fullfile(S,'phenotype.csv')};
   cat_io_dcm2bids(job);
 
 NKI-RS and NKI-TRT (DICOM data of INDI, the NKI design of the report figure
@@ -274,28 +312,24 @@ is given by the colormap.json of the study; for the NKI-RS1 use NKI-RS
 instead of NKI-TRT):
 
   S = '/data/NKI-TRT/study'; copyfile(fullfile(D,'studies','NKI-TRT'),S);
-  job.data                     = {'/data/NKI-TRT/DICOM'};
-  job.outdir                   = {'/data/NKI-TRT'};
-  job.dataset.Pprotocoldirs    = {fullfile(D,'protocols','NKI-TRT')};
-  job.dataset.study            = {fullfile(S,'study.json')};
-  job.dataset.README           = {fullfile(S,'readme.txt')};
-  job.dataset.phenotypic       = {fullfile(S,'phenotype.csv')};
+  job.data                  = {'/data/NKI-TRT/DICOM'};
+  job.outdir                = {'/data/NKI-TRT'};
+  job.dataset.studydir      = {S};
+  job.dataset.Pprotocoldirs = {fullfile(D,'protocols','NKI-TRT')};
   cat_io_dcm2bids(job);
 
 DZPG (DICOM data of the DZPG sites with the DZPG consensus protocols and the
-site dictionary of the scanners; the DZPG table gives the DZPG defaults in
-its first row, replace its example rows):
+site dictionary of the scanners; the DZPG table gives the organization of
+all sessions in its first row, the studies JE1, JE7, ... are sub-study
+directories with their own study.json, readme.txt, and phenotype.csv):
 
   S = '/data/DZPG/study'; copyfile(fullfile(D,'studies','DZPG'),S);
-  copyfile(fullfile(D,'studies','template','sites.json'),S);  % (add the scanners)
+  copyfile(fullfile(D,'studies','example','sites.json'),S);   % (add the scanners)
+  copyfile(fullfile(D,'studies','example','EX1'),fullfile(S,'JE7')); % (sub-study JE7)
   job.data                  = {'/data/DZPG/DICOM'};
   job.outdir                = {'/data/DZPG'};
+  job.dataset.studydir      = {S};
   job.dataset.Pprotocoldirs = {fullfile(D,'protocols','DZPG3T')};
-  job.dataset.Pcenterdict   = {fullfile(S,'sites.json')};
-  job.dataset.study         = {fullfile(S,'study.json')};
-  job.dataset.README        = {fullfile(S,'readme.txt')};
-  job.dataset.phenotypic    = {fullfile(S,'phenotype.csv')};
   cat_io_dcm2bids(job);
 
-In the GUI, the same files are selected in the Study setup (the site
-dictionary is only available in scripts).
+In the GUI, the same directories are selected in the Study setup.

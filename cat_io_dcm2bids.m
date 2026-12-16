@@ -88,13 +88,15 @@ function out = cat_io_dcm2bids(job)
   def = cat_io_dcm2bids_defaults; 
 
   if ~exist('job','var'), job = struct(); end
-  % protocol directories and site dictionary of scripts of former versions
-  % (job.dicts, now part of the study setup job.dataset)
-  if isfield(job,'dicts')
-    for fn = intersect(fieldnames(job.dicts),{'Pprotocoldirs','Pcenterdict'})'
-      if ~isfield(job,'dataset') || ~isfield(job.dataset,fn{1}), job.dataset.(fn{1}) = job.dicts.(fn{1}); end
+  % study setup of former versions (single files instead of the study 
+  % directory, see cat_io_dcm2bids_study)
+  if isfield(job,'dataset')
+    old = intersect(fieldnames(job.dataset),{'study','README','phenotypic','phenotypickeys','phenotypicdict','Pcenterdict'});
+    if ~isempty(old) || isfield(job,'dicts')
+      error('cat_io_dcm2bids:studySetup',['The study setup has only the study directory (dataset.studydir, with ' ...
+        'study.json, readme.txt, phenotype*.csv, sites.json, ...) and the protocol directories (dataset.Pprotocoldirs). ' ...
+        'Remove the fields: %s (see DCM2BIDS/readme.txt).'],strjoin([old(:)' repmat({'dicts'},1,isfield(job,'dicts'))],', '));
     end
-    job = rmfield(job,'dicts');
   end
   if isfield(job,'opts') && isfield(job.opts,'render') && ~isstruct(job.opts.render)
     ron = ~isempty(job.opts.render) && any(job.opts.render(:)); % (on/off of older batches)
@@ -103,6 +105,11 @@ function out = cat_io_dcm2bids(job)
   end
   job = cat_io_checkinopt(job,def);
   if isempty(job.data), return; end
+
+  % study setup: files of the study directory (latest versions of the study
+  % JSON, README, phenotypic tables, site dictionary, design, and of the
+  % sub-studies, see cat_io_dcm2bids_study)
+  job.study = cat_io_dcm2bids_study('resolve',job.dataset.studydir);
 
   % anonymization level (0 - no, 1 - pseudonymized, 2 - anonymized) with 
   % its BIDS directory (e.g. BIDS-pseudonymized, also of the private and
@@ -113,14 +120,13 @@ function out = cat_io_dcm2bids(job)
   % disclaimer of the anonymization level: always without anonymization
   % (personal data), otherwise only with phenotypic data (the user has to
   % check these data, see the readme files for the disclaimer of all levels)
-  disclaimer = job.opts.anonymize == 0 || ...
-    any(~cellfun('isempty',strtrim(cellstr(job.dataset.phenotypic))));
+  disclaimer = job.opts.anonymize == 0 || ~isempty(job.study.tables);
   if disclaimer, cat_io_cprintf('err','\n%s\n',cat_io_dcm2bids_readme('disclaimer',job.opts.anonymize)); end
 
   % check of the study files and phenotypic tables before the (time-
   % consuming) import, as they are only used at its end
-  cat_io_dcm2bids_bids('checkStudy',job.dataset);
-  cat_io_dcm2bids_phenotypic('checkTables',job.dataset.phenotypic,job.dataset.phenotypickeys,job.dataset.phenotypicdict);
+  cat_io_dcm2bids_bids('checkStudy',job.study);
+  cat_io_dcm2bids_phenotypic('checkTables',job.study.tables,job.study.dict);
 
   % GUI render choice: "norender" or "render" with the (expert) subfields
   if isfield(job.opts.render,'norender')
@@ -140,7 +146,7 @@ function out = cat_io_dcm2bids(job)
 
   %% ======================================================================
   Pdcmdir      = job.data;
-  Pcenterdict  = job.dataset.Pcenterdict;
+  Pcenterdict  = {job.study.sites};
   Pprodictdirs = job.dataset.Pprotocoldirs;
   Poutdir      = fullfile(job.outdir{1},job.subdir);
 
@@ -212,6 +218,9 @@ function out = cat_io_dcm2bids(job)
   % readme files of the output directory and its subdirectories (written
   % again at the end, see cat_io_dcm2bids_readme)
   cat_io_dcm2bids_readme('writeReadmes',Poutdir,job);
+  % files of the study directory used by this run (changes to the former
+  % run, e.g. changed site entries, see record in cat_io_dcm2bids_study)
+  cat_io_dcm2bids_study('record',job.study,Pmdbdir);
   
 
 
@@ -255,8 +264,7 @@ function out = cat_io_dcm2bids(job)
 
   % phenotypic data of the sessions (user tables matched to the sessions of
   % the database, exported to the sessions files, see cat_io_dcm2bids_phenotypic)
-  cat_io_dcm2bids_phenotypic('importTables',job.dataset.phenotypic,job.dataset.phenotypickeys,Pmdbdir,Ptbldir, ...
-    job.dataset.phenotypicdict);
+  cat_io_dcm2bids_phenotypic('importTables',job.study.tables,Pmdbdir,Ptbldir,job.study.dict);
 
   % age limit of the sessions (opts.agelimit): sessions outside the limit
   % or without age (e.g. age 0 of an undefined age) are not processed and
@@ -431,7 +439,7 @@ function [same,job] = checkPreviousSetting(Popts,job)
         disp(opts);
       end
       if ~samed
-        cat_io_cprintf('blue','    Old protocol directories and site dictionary:\n');
+        cat_io_cprintf('blue','    Old protocol directories:\n');
         disp(dicts);
       end
       
@@ -443,7 +451,7 @@ function [same,job] = checkPreviousSetting(Popts,job)
         for fni = 1:numel(KEEP) % only the BIDS-defining fields
           if isfield(opts,KEEP{fni}), job.opts.(KEEP{fni}) = opts.(KEEP{fni}); end
         end
-        for fn = intersect(fieldnames(dicts),{'Pprotocoldirs','Pcenterdict'})', job.dataset.(fn{1}) = dicts.(fn{1}); end
+        if isfield(dicts,'Pprotocoldirs'), job.dataset.Pprotocoldirs = dicts.Pprotocoldirs; end
       elseif p == 2
         spm_figure('Clear',spm_figure('FindWin','Interactive'));
         p = spm_input('Really replace old directory?',1,'Yes|No',[1 0],2); 
@@ -514,25 +522,25 @@ end
 % =========================================================================
 function saveSetting(Popts,job)
 %saveSetting. Settings of the BIDS directory (see checkPreviousSetting):
-%  options, protocol directories and site dictionary (dicts), protocol
-%  definitions, and the BIDS naming version.
+%  options, protocol directories (dicts), protocol definitions, and the 
+%  BIDS naming version (changes of the site dictionary are given by the
+%  study record of the database, see record in cat_io_dcm2bids_study).
   opts = job.opts;
-  dicts = struct('Pprotocoldirs',{job.dataset.Pprotocoldirs},'Pcenterdict',{job.dataset.Pcenterdict});
+  dicts = struct('Pprotocoldirs',{job.dataset.Pprotocoldirs});
   protocols = protocolSetup(job.dataset.Pprotocoldirs);
   namingver = cat_io_dcm2bids_bids('namingVersion');
   save(Popts,'opts','dicts','protocols','namingver');
 end
 % =========================================================================
 function d = settingDicts(d)
-%settingDicts. Names of the protocol directories and of the site dictionary
-%  of the settings (job.dataset, or dicts of the saved settings), i.e.
-%  independent of their location (e.g. of the protocols of CAT), as the
-%  protocol definitions are compared separately (see protocolSetup).
-  p = {}; c = {};
+%settingDicts. Names of the protocol directories of the settings 
+%  (job.dataset, or dicts of the saved settings), i.e. independent of their
+%  location (e.g. of the protocols of CAT), as the protocol definitions are
+%  compared separately (see protocolSetup).
+  p = {};
   if isfield(d,'Pprotocoldirs'), p = cellstr(d.Pprotocoldirs); end
-  if isfield(d,'Pcenterdict'),   c = cellstr(d.Pcenterdict);   end
-  p = regexprep(p(~cellfun('isempty',p)),'[\\/]+$',''); c = c(~cellfun('isempty',c));
-  d = struct('Pprotocoldirs',{reshape(spm_file(p,'filename'),1,[])},'Pcenterdict',{reshape(spm_file(c,'filename'),1,[])});
+  p = regexprep(p(~cellfun('isempty',p)),'[\\/]+$','');
+  d = struct('Pprotocoldirs',{reshape(spm_file(p,'filename'),1,[])});
 end
 % =========================================================================
 function prot = protocolSetup(Pprodictdirs)
@@ -555,12 +563,13 @@ function Psnr = ageLimit(Psnr,Pmdbdir,Ptbldir,opts)
 %ageLimit. Scan directories Psnr of the sessions within the age limit
 %  opts.agelimit ([min max] in years, the age of the first sidecar of the
 %  session with age, see assurePatientDCMfields in cat_io_dcm2bids_db).
-%  Sessions outside the limit or without age (e.g. age 0, the undefined age
-%  of many DICOMs, for a lower limit > 0) are removed with a warning and are
-%  listed in the table excluded_sessions.<fmt> of the database tables
-%  (cumulative, i.e. also the excluded sessions of former runs that are not
-%  part of this run, see excluded_sessions.mat). An empty limit or [-Inf Inf]
-%  keeps all sessions (also sessions without age).
+%  Sessions outside the limit are removed with a warning and are listed in
+%  the table excluded_sessions.<fmt> of the database tables (cumulative,
+%  i.e. also the excluded sessions of former runs that are not part of this
+%  run, see excluded_sessions.mat). Sessions without age (also ages <= 0,
+%  e.g. the undefined age 0 of many DICOMs or test scans with the scan date
+%  as birth date, see assurePatientDCMfields) are kept with unknown age. An
+%  empty limit or [-Inf Inf] keeps all sessions.
   lim = double(opts.agelimit); 
   if numel(lim) ~= 2 || all(isinf(lim)), return; end
   Pses = cellfun(@fileparts,Psnr,'UniformOutput',false); 
@@ -569,10 +578,9 @@ function Psnr = ageLimit(Psnr,Pmdbdir,Ptbldir,opts)
   hdr  = {'Session','PatientID','PatientSex','ScanDate','PatientAge','Reason','Scans'}; T = cell(0,numel(hdr)); 
   for ui = 1:numel(uses)
     V = sessionAge(Psnr(si == ui)); 
-    keep(ui) = V.PatientAge >= lim(1) && V.PatientAge <= lim(2); % (false for NaN)
+    keep(ui) = isnan(V.PatientAge) || (V.PatientAge >= lim(1) && V.PatientAge <= lim(2)); % (unknown age kept)
     if ~keep(ui)
-      if isnan(V.PatientAge),     reason = 'no age'; 
-      elseif V.PatientAge < lim(1), reason = sprintf('age < %g',lim(1)); 
+      if V.PatientAge < lim(1), reason = sprintf('age < %g',lim(1)); 
       else,                       reason = sprintf('age > %g',lim(2)); 
       end
       T(end+1,:) = {uses{ui}(numel(Pmdbdir)+2:end), V.PatientID, V.PatientSex, char(V.ScanDate), ...
@@ -581,8 +589,8 @@ function Psnr = ageLimit(Psnr,Pmdbdir,Ptbldir,opts)
   end
   Psnr = Psnr(keep(si));
   if ~isempty(T)
-    cat_io_cprintf('warn',['\n  Age limit [%g %g] years: %d of %d sessions are not processed (%d without age, ' ...
-      'see opts.agelimit and %s):\n'],lim,size(T,1),numel(uses),nnz(strcmp(T(:,6),'no age')), ...
+    cat_io_cprintf('warn',['\n  Age limit [%g %g] years: %d of %d sessions are not processed (' ...
+      'see opts.agelimit and %s):\n'],lim,size(T,1),numel(uses), ...
       fullfile(Ptbldir,['excluded_sessions.' opts.tableformat]));
     for ti = 1:min(size(T,1),50)
       if isnan(T{ti,5}), age = ''; else, age = sprintf(' (%g)',T{ti,5}); end

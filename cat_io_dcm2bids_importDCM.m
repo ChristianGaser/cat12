@@ -18,11 +18,12 @@ function varargout = cat_io_dcm2bids_importDCM(action,varargin)
 %    Psnr = cat_io_dcm2bids_importDCM('importDICOMheaders',Pdcmdirs,Pmdbdir,Ptmp,opts)
 %    msg = cat_io_dcm2bids_importDCM('convertImages',Psnr,Pmdbdir,Ptmp,opts[,Psub,quiet])
 %    P = cat_io_dcm2bids_importDCM('getDCM2NIIX')
+%    G = cat_io_dcm2bids_importDCM('dicomGeometry',Pjsondb[,V])
 %
 %  See also cat_io_dcm2bids.
 
   switch action
-    case {'importDICOMheaders','convertImages','getDCM2NIIX'}
+    case {'importDICOMheaders','convertImages','getDCM2NIIX','dicomGeometry'}
       [varargout{1:nargout}] = feval(action,varargin{:});
     otherwise
       error('cat_io_dcm2bids_importDCM:unknownAction','Unknown action "%s".',action);
@@ -939,4 +940,174 @@ function h = sha256File(P)
     end
     h = lower(regexp(out,'[0-9a-fA-F]{64}','match','once')); 
   end
+end
+% =========================================================================
+function G = dicomGeometry(Pjsondb,V)
+%dicomGeometry. Image dimensions [x y z volumes] and voxel size [x y z] in
+%  mm of the scan of the database sidecar Pjsondb (V: its fields, read if
+%  not given) from the DICOM headers of its series, i.e. for scans without
+%  converted image (JSON-only outputs) the image fields of the protocol
+%  test, the tables, and the BIDS sidecar (as niiHeaderInfo of
+%  cat_io_dcm2bids_helper for the NIfTI of dcm2niix: x - columns, y - rows,
+%  z - slices). The result is saved in the import information of the scan
+%  (catDCM2BIDSimport_*.json, field DICOMgeometry, also for scans of older
+%  imports, i.e. the DICOM files are read once), G is empty if the DICOM
+%  directory or the series is not available. The DICOM directory of the
+%  import is read by one header of its first and last file if both belong
+%  to the series, otherwise (e.g. flat directories of several series) by 
+%  the headers of all files (once per directory and process): 
+%    mosaic    z = NumberOfImagesInMosaic (CSA header), x/y = Columns/Rows
+%              divided by the tiles, volumes = files of the image
+%    enhanced  z = unique slice positions of the frames, volumes = frames / z
+%    classic   z = files of the image (3D) or the SliceTiming entries or 
+%              files / NumberOfTemporalPositions (2D time series)
+%  where the files of the series are divided by its images (sidecars of
+%  the scan directory, e.g. echoes or magnitude and phase images of dcm2niix
+%  with the suffixes _e1, _ph, a). The slice distance is the
+%  SpacingBetweenSlices (otherwise the SliceThickness).
+  persistent DH % headers of directories of several series (path -> [series, file])
+  if isempty(DH), DH = containers.Map('KeyType','char','ValueType','any'); end
+  G = struct([]);
+  Pimp = spm_file(Pjsondb,'prefix','catDCM2BIDSimport_');
+  if ~exist(Pimp,'file'), return; end
+  I = cat_io_dcm2bids_db('readImportJSON',Pimp);
+  if isfield(I,'DICOMgeometry') % (cached, also empty results of missing data)
+    if isstruct(I.DICOMgeometry) && isfield(I.DICOMgeometry,'Dimensions'), G = I.DICOMgeometry; end
+    return
+  end
+  if nargin < 2 || isempty(V), V = cat_io_json(Pjsondb); end
+  if ~isfield(I,'DICOMdirectory') || ~exist(I.DICOMdirectory,'dir') || ~isfield(V,'SeriesNumber'), return; end % (not cached: the directory can come back)
+  Pdcm = I.DICOMdirectory; 
+  try
+    % files of the series
+    F = dirFiles(Pdcm,containers.Map()); F = fullfile(Pdcm,F.name); F = F(~strcmpi(spm_file(F,'filename'),'DICOMDIR'));
+    sn = double(V.SeriesNumber(1)); H = {};
+    if ~isempty(F)
+      H1 = readHeaders(F(1)); Hn = readHeaders(F(end)); H1 = H1{1}; Hn = Hn{1};
+      if seriesOf(H1) == sn && seriesOf(Hn) == sn
+        Fs = F; H = H1;
+      else
+        if ~isKey(DH,Pdcm)
+          S = cellfun(@seriesOf,readHeaders(F,@(h) keepSeries(h))); % (one call for all files)
+          DH(Pdcm) = S(:); 
+        end
+        S = DH(Pdcm); Fs = F(S == sn);
+        if ~isempty(Fs), H = readHeaders(Fs(1)); H = H{1}; end
+      end
+    end
+    if isempty(H), G = struct('Dimensions',[],'VoxelSize',[]); saveGeometry(Pimp,I,G); G = struct([]); return; end
+
+    % images of the series (sidecars of the scan directory)
+    nimg = max(1,numel(cat_io_dcm2bids_db('getDBscanJSONs',fileparts(Pjsondb))));
+    nf   = numel(Fs) / nimg; % files per image
+    ps   = field(H,'PixelSpacing');
+    st   = field(H,'SliceThickness'); sb = field(H,'SpacingBetweenSlices');
+    iop  = field(H,'ImageOrientationPatient');
+    nfr  = field(H,'NumberOfFrames');
+    if ~isempty(nfr) && nfr > 1                                         % enhanced DICOM
+      % functional groups of all frames (shared) or of the first frame
+      sf = field(H,'SharedFunctionalGroupsSequence'); pf = field(H,'PerFrameFunctionalGroupsSequence', 0);
+      grp = @(fn) field(sf,fn); 
+      pm = grp('PixelMeasuresSequence');    if isempty(pm), pm = field(pf,'PixelMeasuresSequence'); end
+      po = grp('PlaneOrientationSequence'); if isempty(po), po = field(pf,'PlaneOrientationSequence'); end
+      if isempty(ps),  ps  = field(pm,'PixelSpacing'); end
+      if isempty(st),  st  = field(pm,'SliceThickness'); end
+      if isempty(sb),  sb  = field(pm,'SpacingBetweenSlices'); end
+      if isempty(iop), iop = field(po,'ImageOrientationPatient'); end
+      pos = [];
+      if iscell(pf)
+        pos = cellfun(@(f) reshape(double(field(field(f,'PlanePositionSequence'),'ImagePositionPatient')),1,[]),pf,'UniformOutput',false);
+        pos = vertcat(pos{cellfun(@numel,pos) == 3});
+      end
+      nz  = max(1,size(unique(round(pos*100)/100,'rows'),1));
+      dim = [field(H,'Columns') field(H,'Rows') nz nfr * numel(Fs) / nz / nimg];
+    elseif ~isempty(csaValue(H,'NumberOfImagesInMosaic'))               % Siemens mosaic
+      nz  = csaValue(H,'NumberOfImagesInMosaic'); t = ceil(sqrt(nz));
+      dim = [field(H,'Columns')/t field(H,'Rows')/t nz nf];
+    else                                                                % classic (one slice per file)
+      ntp = field(H,'NumberOfTemporalPositions');
+      if isfield(V,'MRAcquisitionType') && strcmp(V.MRAcquisitionType,'2D') && isfield(V,'SliceTiming') && numel(V.SliceTiming) > 1
+        nz = numel(V.SliceTiming);
+      elseif ~isempty(ntp) && ntp > 1
+        nz = nf / ntp;
+      else
+        nz = nf;
+      end
+      dim = [field(H,'Columns') field(H,'Rows') nz nf / nz];
+    end
+    if isempty(sb) || sb <= 0, sb = st; end
+    if numel(ps) < 2 || isempty(sb) || numel(dim) ~= 4 || any(~isfinite(dim)) || any(dim ~= round(dim))
+      G = struct('Dimensions',[],'VoxelSize',[]);
+    else
+      dim = double(dim); vx = double([ps(2) ps(1) sb(1)]);
+      % axes of the NIfTI of dcm2niix: the image axes (columns, rows, and
+      % slices) are permuted to the closest world axes (e.g. slices as x of
+      % sagittal scans)
+      if numel(iop) == 6
+        r = double(iop(1:3)); c = double(iop(4:6)); A = abs([r(:) c(:) cross(r(:),c(:))]);
+        [~,ax] = max(A,[],1);
+        if isequal(sort(ax),1:3), dim(ax) = dim(1:3); vx(ax) = vx; end
+      end
+      G = struct('Dimensions',dim,'VoxelSize',round(vx,4));
+    end
+  catch e
+    cat_io_cprintf('warn','  DICOM geometry of %s not available (%s).\n',Pjsondb,e.message);
+    G = struct('Dimensions',[],'VoxelSize',[]);
+  end
+  saveGeometry(Pimp,I,G);
+  if isempty(G.Dimensions), G = struct([]); end
+end
+% -------------------------------------------------------------------------
+function saveGeometry(Pimp,I,G)
+%saveGeometry. Geometry G of the DICOM headers in the import information.
+  G.Source = 'DICOM headers (see dicomGeometry in cat_io_dcm2bids_importDCM)';
+  I.DICOMgeometry = G;
+  cat_io_dcm2bids_db('writeImportJSON',Pimp,I);
+end
+% -------------------------------------------------------------------------
+function H = readHeaders(P,fh)
+%readHeaders. DICOM headers of the files P (cellstr, empty cells for files 
+%  that are no DICOM files, one call of spm_dicom_headers) with the 
+%  reduction function fh of the header (default: full header).
+  if nargin < 2, fh = @(h) h; end
+  H = cell(1,numel(P)); h = {};
+  try, evalc('h = spm_dicom_headers(P,@(x) withFilename(fh(x),x));'); end %#ok<TRYNC>
+  for i = 1:numel(h) % (spm_dicom_headers skips non-DICOM files)
+    j = find(strcmp(P,h{i}.Filename),1); if ~isempty(j), H{j} = h{i}; end
+  end
+end
+% -------------------------------------------------------------------------
+function h = withFilename(h,x)
+%withFilename. Header h with the Filename of the full header x.
+  if isfield(x,'Filename'), h.Filename = x.Filename; end
+end
+% -------------------------------------------------------------------------
+function h = keepSeries(h)
+%keepSeries. Header with the SeriesNumber only.
+  if isfield(h,'SeriesNumber'), h = struct('SeriesNumber',h.SeriesNumber); else, h = struct(); end
+end
+% -------------------------------------------------------------------------
+function n = seriesOf(H)
+%seriesOf. Series number of the DICOM header H (NaN without).
+  n = field(H,'SeriesNumber'); if isempty(n), n = nan; else, n = double(n(1)); end
+end
+% -------------------------------------------------------------------------
+function v = field(H,fn,scalar)
+%field. Field fn of the header H (first element of sequences, i.e. cells,
+%  except for scalar 0), empty if not available.
+  if nargin < 3, scalar = 1; end
+  v = [];
+  if iscell(H) && ~isempty(H), H = H{1}; end
+  if isstruct(H) && isfield(H,fn), v = H.(fn); end
+  if scalar && iscell(v) && ~isempty(v) && isstruct(v{1}), v = v{1}; end
+end
+% -------------------------------------------------------------------------
+function x = csaValue(H,name)
+%csaValue. Numeric value of the Siemens CSA image header entry name (empty
+%  if not available).
+  x = []; C = field(H,'CSAImageHeaderInfo',0);
+  if ~isstruct(C) || ~isfield(C,'name'), return; end
+  i = find(strcmp({C.name},name),1);
+  if isempty(i) || ~isfield(C(i),'item') || isempty(C(i).item), return; end
+  x = str2double(C(i).item(1).val); if ~isfinite(x) || x <= 0, x = []; end
 end

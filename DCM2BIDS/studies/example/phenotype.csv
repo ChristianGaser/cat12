@@ -1,0 +1,4 @@
+name,surname,scandate,participantID,organizationName,studyName,participantGroup,sex,handedness
+*,*,*,*,MyOrganization,,,,
+Max,Mustermann,,,,MyStudy,MDD,M,R
+,,2025-11-20,P0012,,MyStudy,NC,F,L

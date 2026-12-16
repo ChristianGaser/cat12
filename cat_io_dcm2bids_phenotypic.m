@@ -8,8 +8,11 @@ function varargout = cat_io_dcm2bids_phenotypic(action,varargin)
 %  writeSubjectTSV in cat_io_dcm2bids_bids). The key columns are not
 %  exported, as they usually contain personal data (e.g. names).
 %
-%  Key columns are given by their numbers (job.dataset.phenotypickeys) or
-%  detected by their names (ignoring case and special characters):
+%  The tables are the phenotype*.csv|tsv files of the study directory and
+%  of its sub-study directories (see cat_io_dcm2bids_study). Key columns
+%  are given by the field KeyColumns of the JSON sidecar of a table (names
+%  or numbers of the columns, e.g. "KeyColumns": [1,2,3]) or detected by
+%  their names (ignoring case and special characters):
 %    participant participantid, participant, subject, subjectid, sub, proband
 %                (ID of the participant as stored in the DICOM PatientID by
 %                the scanner, or the subject of the database, sub-<serial>-<ID>,
@@ -29,11 +32,11 @@ function varargout = cat_io_dcm2bids_phenotypic(action,varargin)
 %    visit       visit, timepoint, tp, wave, session, sessionid, ses, besuch
 %                (number of the session of the participant by date, also of
 %                several scanners, or the StudyID)
-%  Key columns given by number with another name are scan or birth dates
+%  Key columns given by the sidecar with another name are scan or birth dates
 %  (if their values are dates), visits (numbers up to 99), or names. Dates
 %  are read as yyyy-mm-dd, yyyymmdd, dd.mm.yyyy, or dd/mm/yyyy (with an
 %  optional time). Empty key values are ignored. See
-%  DCM2BIDS/studies/template/phenotype.csv as template (with the column
+%  DCM2BIDS/studies/example/phenotype.csv as example (with the column
 %  description phenotype.json).
 %
 %  Key values can be patterns: "*" (all values), wildcards "*" and "?"
@@ -53,8 +56,18 @@ function varargout = cat_io_dcm2bids_phenotypic(action,varargin)
 %  cells replace nothing. Different values of participant or session rows
 %  of a session are a conflict, i.e. the session gets no value of this
 %  column. The data of a table (by its file name) are replaced by each
-%  import, i.e. corrected tables can be imported again. The data of several
-%  tables are combined (by the order of the table names for equal columns).
+%  import, i.e. corrected tables can be imported again, and the data of 
+%  tables that are no longer part of the study are removed. The data of
+%  several tables are combined (by the order of the table names for equal
+%  columns, the tables of the sub-studies after the tables of the study).
+%
+%  Tables of a sub-study directory (e.g. <study>/JE7/phenotype.csv) give
+%  their rows the sub-study as studyName (if empty), where only rows with
+%  a participant key (participant, PatientID, name, or birth date, also as
+%  pattern, e.g. JE7_*, but not only "*") are used, i.e. a sub-study table
+%  cannot claim all sessions. The studyName values of several sub-studies
+%  of a session are combined (e.g. JE1;JE7), and they replace the
+%  studyName of the tables of the study.
 %
 %  The column names are the table headers without a description in
 %  brackets at their end (e.g. "SEX (male = 1, female = 2)" gives SEX).
@@ -73,8 +86,8 @@ function varargout = cat_io_dcm2bids_phenotypic(action,varargin)
 %  varargout = cat_io_dcm2bids_phenotypic(action,varargin)
 %
 %  Actions (see the help of the local functions):
-%    cat_io_dcm2bids_phenotypic('importTables',Ptables,keys,Pmdbdir,Ptbldir,Pdict)
-%    ok = cat_io_dcm2bids_phenotypic('checkTables',Ptables,keys,Pdict)
+%    cat_io_dcm2bids_phenotypic('importTables',Tables,Pmdbdir,Ptbldir,Pdict)
+%    ok = cat_io_dcm2bids_phenotypic('checkTables',Tables,Pdict)
 %    data = cat_io_dcm2bids_phenotypic('sessionData',Pdbses)
 %
 %  See also cat_io_dcm2bids, cat_io_dcm2bids_bids, cat_io_csv.
@@ -87,23 +100,28 @@ function varargout = cat_io_dcm2bids_phenotypic(action,varargin)
   end
 end
 % =========================================================================
-function importTables(Ptables,keys,Pmdbdir,Ptbldir,Pdict)
-%importTables. Import of the user tables Ptables (cell of CSV/TSV files)
-%  with the key columns keys (column numbers, empty for the detection by
-%  their names) into the sessions of the database Pmdbdir with the report
-%  of each table in Ptbldir and the phenotype dictionary Pdict (JSON file,
-%  see the help of this file).
+function importTables(Tables,Pmdbdir,Ptbldir,Pdict)
+%importTables. Import of the user tables Tables (structure array with the
+%  CSV/TSV file, table name, and sub-study, see studyTables in 
+%  cat_io_dcm2bids_study) into the sessions of the database Pmdbdir with
+%  the report of each table in Ptbldir and the phenotype dictionary Pdict
+%  (JSON file, see the help of this file). The data of other tables (e.g.
+%  removed or renamed tables) are removed from the database.
   if ~exist('Pdict','var'), Pdict = ''; end
-  Ptables = cellstr(Ptables); Ptables = Ptables(~cellfun('isempty',strtrim(Ptables)));
-  if isempty(Ptables), return; end
+  removeTables(Pmdbdir,Ptbldir,{Tables.name});
+  if isempty(Tables), return; end
   fprintf('\nDCM2BIDS - phenotypic data\n');
   Dict = readDictionary(Pdict,1);
   S = dbSessions(Pmdbdir);
-  for ti = 1:numel(Ptables)
+  for ti = 1:numel(Tables)
     try
-      T = readTable(Ptables{ti},keys,Dict);
+      T = readTable(Tables(ti),Dict);
     catch e
-      cat_io_cprintf('err','  %s: %s\n',spm_file(Ptables{ti},'filename'),e.message);
+      if strcmp(e.identifier,'cat_io_dcm2bids_phenotypic:empty')
+        fprintf('  %s: %s\n',Tables(ti).name,e.message); 
+      else
+        cat_io_cprintf('err','  %s: %s\n',spm_file(Tables(ti).file,'filename'),e.message);
+      end
       continue
     end
     [cand,status,level] = matchRows(T,S);
@@ -117,9 +135,9 @@ function importTables(Ptables,keys,Pmdbdir,Ptbldir,Pdict)
     end
     cat_io_dcm2bids_helper('writeTable',fullfile(Ptbldir,['phenotypic_' T.name '.csv']),R,'csv');
     n = @(s) nnz(strncmp(status,s,numel(s)));
-    fprintf('  %s: %d rows, %d assigned (%d sessions), %d without session, %d ambiguous, %d with conflicts (keys: %s)\n', ...
+    fprintf('  %s: %d rows, %d assigned (%d sessions), %d without session, %d ambiguous, %d with conflicts%s (keys: %s)\n', ...
       T.name,size(T.rows,1),n('assigned'),nnz(~cellfun('isempty',src)),n('no session'),n('ambiguous'), ...
-      nnz(contains(status,'conflict')), ...
+      nnz(contains(status,'conflict')),pick(n('ignored') > 0,sprintf(', %d ignored (no participant key)',n('ignored')),''), ...
       strjoin(cellfun(@(h,t) sprintf('%s = %s',h,t),T.hdr(T.kc),T.types,'UniformOutput',false),', '));
     if ~isempty(T.renamed)
       fprintf('    dictionary columns: %s (%d values recoded)\n',strjoin(T.renamed,', '),T.recoded);
@@ -131,12 +149,34 @@ function importTables(Ptables,keys,Pmdbdir,Ptbldir,Pdict)
   tableConflicts(S);
 end
 % =========================================================================
+function removeTables(Pmdbdir,Ptbldir,names)
+%removeTables. Data of the tables that are not given by names (tables of
+%  the study) are removed from the sessions of the database Pmdbdir (with
+%  their report in Ptbldir), e.g. of renamed or removed tables.
+  P = cat_vol_findfiles(Pmdbdir,'catDCM2BIDSphenotypic.json',struct('depth',3));
+  gone = {};
+  for pi = 1:numel(P)
+    J = cat_io_json(P{pi}); if ~isfield(J,'tables') || ~isstruct(J.tables), continue; end
+    old = setdiff(fieldnames(J.tables),names); if isempty(old), continue; end
+    J.tables = rmfield(J.tables,old); gone = union(gone,old);
+    if isempty(fieldnames(J.tables)), delete(P{pi}); else, cat_io_json(P{pi},J); end
+  end
+  for gi = 1:numel(gone)
+    Pt = fullfile(Ptbldir,['phenotypic_' gone{gi} '.csv']); if exist(Pt,'file'), delete(Pt); end
+  end
+  if ~isempty(gone)
+    fprintf('  Phenotypic data of tables that are no longer part of the study removed: %s\n',strjoin(gone,', '));
+  end
+end
+% =========================================================================
 function tableConflicts(S)
 %tableConflicts. Warning for the columns of several tables with different
 %  values in the same sessions S (e.g. the studyName of two studies with
 %  the same participant IDs, whose participant rows match the sessions of
 %  both studies), where the value of the last table (by name) is used (see
-%  sessionData). Session rows (e.g. with the scan date) avoid this.
+%  sessionData). Session rows (e.g. with the scan date) avoid this. The
+%  studyName of sub-study tables is not compared (combined or replacing,
+%  see sessionData).
   C = containers.Map;
   for si = 1:numel(S)
     P = fullfile(S(si).dir,'catDCM2BIDSphenotypic.json'); if ~exist(P,'file'), continue; end
@@ -147,6 +187,7 @@ function tableConflicts(S)
         Da = J.tables.(t{a}); Db = J.tables.(t{b});
         if ~isfield(Da,'data') || ~isfield(Db,'data') || ~isstruct(Da.data) || ~isstruct(Db.data), continue; end
         for f = reshape(intersect(fieldnames(Da.data),fieldnames(Db.data)),1,[])
+          if strcmp(f{1},'studyName') && (~isempty(tableStudy(Da)) || ~isempty(tableStudy(Db))), continue; end
           if ~strcmp(valueText(Da.data.(f{1})),valueText(Db.data.(f{1})))
             k = sprintf('%s and %s: %s',t{a},t{b},f{1});
             if isKey(C,k), C(k) = C(k) + 1; else, C(k) = 1; end
@@ -169,24 +210,21 @@ function s = valueText(v)
   end
 end
 % =========================================================================
-function ok = checkTables(Ptables,keys,Pdict)
-%checkTables. Check of the user tables Ptables (readable, with key
-%  columns) and of the phenotype dictionary Pdict at the start of the
-%  batch, i.e. before the (time-consuming) DICOM import. ok is false if a
-%  table cannot be imported.
+function ok = checkTables(Tables,Pdict)
+%checkTables. Check of the user tables Tables (see importTables; readable,
+%  with key columns) and of the phenotype dictionary Pdict at the start of
+%  the batch, i.e. before the (time-consuming) DICOM import. ok is false if
+%  a table cannot be imported (tables without rows are no error).
   if ~exist('Pdict','var'), Pdict = ''; end
   ok = true;
-  Ptables = cellstr(Ptables); Ptables = Ptables(~cellfun('isempty',strtrim(Ptables)));
-  if isempty(Ptables), return; end
+  if isempty(Tables), return; end
   Dict = readDictionary(Pdict,0);
-  for ti = 1:numel(Ptables)
-    if ~exist(Ptables{ti},'file')
-      cat_io_cprintf('err','  Phenotypic table "%s" not found.\n',Ptables{ti}); ok = false; continue
-    end
+  for ti = 1:numel(Tables)
     try
-      readTable(Ptables{ti},keys,Dict);
+      readTable(Tables(ti),Dict);
     catch e
-      cat_io_cprintf('err','  Phenotypic table "%s": %s\n',spm_file(Ptables{ti},'filename'),e.message); ok = false;
+      if strcmp(e.identifier,'cat_io_dcm2bids_phenotypic:empty'), continue; end
+      cat_io_cprintf('err','  Phenotypic table "%s": %s\n',Tables(ti).file,e.message); ok = false;
     end
   end
 end
@@ -194,16 +232,34 @@ end
 function data = sessionData(Pdbses)
 %sessionData. Phenotypic data of the session directory Pdbses of the
 %  database (structure with the data columns of all tables in the order of
-%  the table names, empty structure without data).
+%  the table names, the tables of the sub-studies after the tables of the
+%  study, empty structure without data). The studyName of sub-study 
+%  tables replaces the studyName of the study tables, the studyNames of
+%  several sub-studies are combined (e.g. JE1;JE7).
   data = struct(); P = fullfile(Pdbses,'catDCM2BIDSphenotypic.json');
   if ~exist(P,'file'), return; end
   J = cat_io_json(P);
   if ~isfield(J,'tables') || ~isstruct(J.tables), return; end
-  for t = sort(fieldnames(J.tables))'
-    if ~isfield(J.tables.(t{1}),'data') || ~isstruct(J.tables.(t{1}).data), continue; end
-    D = J.tables.(t{1}).data;
-    for f = fieldnames(D)', data.(f{1}) = D.(f{1}); end
+  t = sort(fieldnames(J.tables)); sub = cellfun(@(n) ~isempty(tableStudy(J.tables.(n))),t);
+  t = [t(~sub); t(sub)]; subnames = {};
+  for ti = 1:numel(t)
+    if ~isfield(J.tables.(t{ti}),'data') || ~isstruct(J.tables.(t{ti}).data), continue; end
+    D = J.tables.(t{ti}).data;
+    for f = fieldnames(D)'
+      if strcmp(f{1},'studyName') && ~isempty(tableStudy(J.tables.(t{ti})))
+        subnames = [subnames strtrim(strsplit(char(D.studyName),';'))]; %#ok<AGROW>
+        [~,ui] = unique(subnames,'stable'); data.studyName = strjoin(subnames(sort(ui)),';');
+      else
+        data.(f{1}) = D.(f{1});
+      end
+    end
   end
+end
+% =========================================================================
+function s = tableStudy(E)
+%tableStudy. Sub-study of the table entry E of a session ('' for a table
+%  of the study directory).
+  s = ''; if isfield(E,'study') && ~isempty(E.study), s = char(E.study); end
 end
 % =========================================================================
 function S = dbSessions(Pmdbdir)
@@ -241,14 +297,19 @@ function S = dbSessions(Pmdbdir)
   end
 end
 % =========================================================================
-function T = readTable(P,keys,Dict)
-%readTable. User table P (CSV or TSV) with its header hdr, rows (text),
-%  key columns kc with their types, data columns dc with their names cols
-%  (valid names without the columns of the sessions file) and their data
-%  (values recoded by the phenotype dictionary Dict, see readDictionary),
-%  the renamed columns of the dictionary, the number of recoded values,
-%  and the values that are not in the dictionary (unknown).
+function T = readTable(Td,Dict)
+%readTable. User table Td (file, name, and sub-study, see importTables;
+%  CSV or TSV) with its header hdr, rows (text), key columns kc with their
+%  types (by the KeyColumns of the sidecar or by their names), data 
+%  columns dc with their names cols (valid names without the columns of 
+%  the sessions file) and their data (values recoded by the phenotype 
+%  dictionary Dict, see readDictionary), the renamed columns of the 
+%  dictionary, the number of recoded values, and the values that are not
+%  in the dictionary (unknown). The rows of a sub-study table get the
+%  sub-study as studyName (if empty).
   if ~exist('Dict','var'), Dict = readDictionary(''); end
+  P = Td.file;
+  if ~exist(P,'file'), error('cat_io_dcm2bids_phenotypic:missing','table not found'); end
   C = cat_io_csv(P,'','',struct('convert2double',0));
   if isempty(C), error('cat_io_dcm2bids_phenotypic:empty','empty table'); end
   C(cellfun(@(c) ~ischar(c),C)) = {''};
@@ -258,9 +319,13 @@ function T = readTable(P,keys,Dict)
   if size(C,1) < 2, error('cat_io_dcm2bids_phenotypic:empty','no rows'); end
   hdr = C(1,:); rows = C(2:end,:);
   types = cellfun(@keyType,hdr,'UniformOutput',false);
-  if isempty(keys)
+  side  = tableSidecar(P);
+  if ~isfield(side,'KeyColumns') || isempty(side.KeyColumns)
     kc = find(~cellfun('isempty',types));
   else
+    keys = side.KeyColumns;
+    if ~isnumeric(keys), [~,keys] = ismember(lower(strtrim(cellstr(keys))),lower(hdr)); end
+    keys = round(double(keys(:)'));
     kc = unique(keys(keys >= 1 & keys <= numel(hdr)));
     for c = kc(cellfun('isempty',types(kc))), types{c} = contentType(rows(:,c)); end
   end
@@ -271,7 +336,6 @@ function T = readTable(P,keys,Dict)
 
   % dictionary: names of the columns (variants) and their values (levels)
   data = rows(:,dc); renamed = {}; recoded = 0; unknown = {};
-  side = tableSidecar(P);
   for k = 1:numel(dc)
     di = find(arrayfun(@(d) any(strcmp(d.variants,normID(transliterate(titles{k})))),Dict),1);
     if isempty(di), continue; end
@@ -292,7 +356,15 @@ function T = readTable(P,keys,Dict)
   res  = ismember(lower(cols),{'session_id','site','age','weight','sor'});
   cols(res) = strcat(cols(res),'_user');
   cols = matlab.lang.makeUniqueStrings(cols);
-  T = struct('file',P,'name',matlab.lang.makeValidName(spm_file(P,'basename')),'hdr',{hdr},'rows',{rows}, ...
+
+  % sub-study table: the sub-study as studyName of its rows (if empty)
+  study = ''; if isfield(Td,'study'), study = char(Td.study); end
+  if ~isempty(study)
+    si = find(strcmpi(cols,'studyName'),1);
+    if isempty(si), cols{end+1} = 'studyName'; data(:,end+1) = {''}; si = numel(cols); end
+    cols{si} = 'studyName'; data(cellfun('isempty',strtrim(data(:,si))),si) = {study};
+  end
+  T = struct('file',P,'name',Td.name,'study',study,'hdr',{hdr},'rows',{rows}, ...
     'kc',kc,'types',{types(kc)},'dc',dc,'cols',{cols},'data',{data},'renamed',{renamed},'recoded',recoded, ...
     'unknown',{unknown});
 end
@@ -464,6 +536,10 @@ function [cand,status,level] = matchRows(T,S)
     end
     c = find(ok);
     if nk == 0, status{ri} = 'no key values'; continue; end
+    if ~isempty(T.study) && ~any(cellfun(@(k) ~isempty(T.rows{ri,k}) && ~strcmp(T.rows{ri,k},'*'), ...
+        num2cell(T.kc(ismember(T.types,{'pid','sub','name','birth'})))))
+      status{ri} = 'ignored (sub-study row without participant key)'; continue
+    end
     if     nstar == nk,                level(ri) = 0;
     elseif exses && (exsub || ~pat),   level(ri) = 3;
     elseif exsub,                      level(ri) = 2;
@@ -628,7 +704,7 @@ function storeTable(T,S,D,src)
     had = isfield(J.tables,T.name);
     if had, J.tables = rmfield(J.tables,T.name); end
     if ~isempty(src{si})
-      J.tables.(T.name) = struct('table',spm_file(T.file,'filename'),'rows',src{si}(:)' + 1, ...
+      J.tables.(T.name) = struct('table',spm_file(T.file,'filename'),'study',T.study,'rows',src{si}(:)' + 1, ...
         'imported',char(datetime('now','Format','yyyy-MM-dd''T''HH:mm:ss')),'data',D{si});
     elseif ~had
       continue
@@ -699,4 +775,9 @@ end
 function n = dbName(P,Pmdbdir)
 %dbName. Session directory P relative to the database (sub-*/ses-*).
   n = strrep(strrep(P,[Pmdbdir filesep],''),filesep,'/');
+end
+% =========================================================================
+function v = pick(c,a,b)
+%pick. a if c, otherwise b.
+  if c, v = a; else, v = b; end
 end

@@ -156,6 +156,9 @@ function V = assurePatientDCMfields(V)
   for fni = 1:numel(FN)
     if ~isfield(V,FN{fni}) || isempty(V.(FN{fni})), V.(FN{fni}) = NaN; end
   end
+  % ages <= 0 are unknown (e.g. the birth date of test scans set to the scan
+  % date, or the undefined age 0 of many DICOMs)
+  if isnumeric(V.PatientAge) && isscalar(V.PatientAge) && V.PatientAge <= 0, V.PatientAge = NaN; end
 
   % text fields (after the age estimation that uses the PatientBirthDate)
   FN = {'PatientSex','PatientName','PatientBirthDate','AcquisitionDateTime', ...

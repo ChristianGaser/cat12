@@ -16,16 +16,33 @@ function varargout = cat_io_xls(P,varargin)
 %         tables {C1,C2,...} for several sheets
 %  opt    options (one struct for all sheets or one per sheet)
 %   .sheet       sheet name (default 'Sheet<i>')
-%   .header      first row is the header (1, default: bold, frozen, and
-%                with filter) or not (0)
+%   .header      first row is the header (1, default: bold, 10% gray,
+%                frozen, and with filter) or not (0)
+%   .fixcols     number of the first columns that are frozen, bold, and
+%                10% gray (default 1, 0 - none), e.g. the labels of the rows
+%   .stripes     alternating row colors white and 5% gray (1, default) or
+%                not (0), below all other colors
+%   .digits      displayed significant digits of numbers (default 3, e.g.
+%                9.07, 0.00222, and 214, without trailing zeros; 0 - Excel
+%                default), the values keep their full precision
+%   .colformat   number formats of columns (struct array, overrules digits):
+%     .cols        columns (names of the header or numbers)
+%     .format      Excel number format, e.g. '0.0' for one decimal
 %   .colorscale  colors of numeric columns (struct array):
 %     .cols        columns (names of the header or numbers, columns that do
 %                  not exist are ignored)
 %     .map         colormap: 'marks' (default, CAT ratings 0.5-10.5 with
-%                  the colors of the CAT reports), name of cat_io_colormaps
-%                  or of a MATLAB colormap, or RGB matrix (n x 3, 0-1)
+%                  the colors of the CAT reports), 'ratings' (CAT ratings
+%                  with green (1) - yellow (3.5) - red (6) of the HTML
+%                  tables), name of cat_io_colormaps or of a MATLAB
+%                  colormap, or RGB matrix (n x 3, 0-1, interpolated, e.g.
+%                  [0 0 1; 1 1 1; 1 0 0] for blue-white-red)
 %     .lim         values of the first and last color ([min max], default
-%                  range of the values, not used for 'marks')
+%                  range of the values of each column, NaN for the minimum
+%                  or maximum of each column, e.g. [0 NaN], not used for
+%                  'marks' and 'ratings')
+%     .empty       cell color of empty cells of the columns (e.g. 'FFFFFF'
+%                  for white, default '' - the color of the column)
 %   .colormode   'fixed' cell colors (default) or 'scale' color scale
 %                (conditional formatting with the colors at the min,
 %                center, and max, i.e. Excel, LibreOffice, or Google Sheets
@@ -83,7 +100,7 @@ function writeXLS(P,C,opt)
   if numel(opt) ~= ns, error('cat_io_xls:opt','One option struct or one per sheet (%d) expected.',ns); end
 
   % options of the sheets with unique sheet names
-  def   = struct('sheet','','header',1,'colorscale',[],'colormode','fixed');
+  def   = struct('sheet','','header',1,'fixcols',1,'stripes',1,'digits',3,'colformat',[],'colorscale',[],'colormode','fixed');
   O     = repmat(def,1,ns);
   names = cell(1,ns);
   for si = 1:ns
@@ -103,7 +120,7 @@ function writeXLS(P,C,opt)
 
   % cells of the sheets with their styles and the shared strings
   M = struct('font',containers.Map(),'fill',containers.Map(),'xf',containers.Map(), ...
-    'fmt',containers.Map('KeyType','double','ValueType','any'));
+    'numfmt',containers.Map(),'fmt',containers.Map('KeyType','double','ValueType','any'));
   mapIndex(M.font,'<font><sz val="11"/><name val="Calibri"/><family val="2"/></font>');
   mapIndex(M.fill,'<fill><patternFill patternType="none"/></fill>');
   mapIndex(M.fill,'<fill><patternFill patternType="gray125"/></fill>');
@@ -204,10 +221,21 @@ function [S,txt] = sheetCells(C,O,M)
     if ~isnan(x), num(itex(j)) = x; kind(itex(j)) = 1; elseif isempty(T{itex(j)}), kind(itex(j)) = 0; end
   end
 
-  % header (bold)
-  hdr = O.header && nr > 0 && nc > 0; names = {};
+  % base colors: alternating rows (white and 5% gray), header and fixed
+  % columns (bold and 10% gray)
+  hdr  = O.header && nr > 0 && nc > 0; names = {};
+  nfix = max(0,min(nc,round(double(O.fixcols))));
+  sbc  = repmat({''},nr,1);                                       % cell color of the rows
+  if O.stripes, sbc(1+hdr+1:2:nr) = {'F2F2F2'}; end
+  if nr > hdr
+    for c = unique(sbc(1+hdr:nr))'
+      r = find(strcmp(sbc,c{1})); r = r(r > hdr);
+      xf(r,nfix+1:nc) = styleIndex(M,cellFormat('bc',c{1}));
+    end
+    xf(1+hdr:nr,1:nfix) = styleIndex(M,cellFormat('bf',1,'bc','E6E6E6'));
+  end
   if hdr
-    xf(1,:) = styleIndex(M,cellFormat('bf',1));
+    xf(1,:) = styleIndex(M,cellFormat('bf',1,'bc','E6E6E6'));
     names = T(1,:); names(kind(1,:) ~= 2) = {''};
   end
 
@@ -218,32 +246,46 @@ function [S,txt] = sheetCells(C,O,M)
     if ~isfield(R(ri),'cols'), continue; end
     if ~isfield(R(ri),'map') || isempty(R(ri).map), R(ri).map = 'marks'; end
     if ~isfield(R(ri),'lim'), R(ri).lim = []; end
+    if ~isfield(R(ri),'empty'), R(ri).empty = ''; end
     if iscellstr(R(ri).cols) || ischar(R(ri).cols) %#ok<ISCLSTR>
       cols = find(ismember(names,cellstr(R(ri).cols)));
     else
       cols = R(ri).cols(R(ri).cols >= 1 & R(ri).cols <= nc);
     end
     if isempty(cols) || isempty(rows), continue; end
-    v = num(rows,cols); v = v(kind(rows,cols) == 1);
-    [cmap,bin,pts,nf] = ruleMap(R(ri),v);
-    for k = reshape(cols,1,[])
-      ok = rows(kind(rows,k) == 1);
-      if isempty(ok), continue; end
-      if strcmp(O.colormode,'scale')
-        xf(ok,k) = styleIndex(M,cellFormat('nf',nf));
-      else
-        [ub,~,bi] = unique(bin(num(ok,k)));
-        for u = 1:numel(ub)
-          xf(ok(bi == u),k) = styleIndex(M,cellFormat('bc',rgbHex(cmap(ub(u),:)),'nf',nf));
+    % columns with the same color limits: each column for limits of the
+    % values (empty or NaN limits), otherwise all columns of the rule
+    fixed = ischar(R(ri).map) && any(strcmp(R(ri).map,{'marks','ratings'}));
+    if ~fixed && (isempty(R(ri).lim) || any(isnan(R(ri).lim))), G = num2cell(reshape(cols,1,[])); else, G = {cols}; end
+    for gi = 1:numel(G)
+      gc = G{gi};
+      v  = num(rows,gc); v = v(kind(rows,gc) == 1);
+      [cmap,bin,pts,nf] = ruleMap(R(ri),v);
+      for k = reshape(gc,1,[])
+        if ~isempty(R(ri).empty) % (e.g. white for missing ratings)
+          em = rows(kind(rows,k) == 0);
+          if ~isempty(em), xf(em,k) = styleIndex(M,cellFormat('bc',upper(R(ri).empty))); end
+        end
+        ok = rows(kind(rows,k) == 1);
+        if isempty(ok), continue; end
+        if strcmp(O.colormode,'scale')
+          for c = unique(sbc(ok))'
+            r = ok(strcmp(sbc(ok),c{1})); xf(r,k) = styleIndex(M,cellFormat('nf',nf,'bc',c{1}));
+          end
+        else
+          [ub,~,bi] = unique(bin(num(ok,k)));
+          for u = 1:numel(ub)
+            xf(ok(bi == u),k) = styleIndex(M,cellFormat('bc',rgbHex(cmap(ub(u),:)),'nf',nf));
+          end
         end
       end
-    end
-    if strcmp(O.colormode,'scale')
-      sq = strjoin(cellfun(@(l) sprintf('%s%d:%s%d',l,rows(1),l,nr),L(cols),'UniformOutput',false),' ');
-      cf{end+1} = sprintf(['<conditionalFormatting sqref="%s"><cfRule type="colorScale" priority="%d"><colorScale>' ...
-        '%s%s</colorScale></cfRule></conditionalFormatting>'],sq,numel(cf)+1, ...
-        sprintf('<cfvo type="num" val="%.15g"/>',pts), ...
-        sprintf('<color rgb="FF%s"/>',rgbHex(cmap(bin(pts(1)),:)),rgbHex(cmap(bin(pts(2)),:)),rgbHex(cmap(bin(pts(3)),:)))); %#ok<AGROW>
+      if strcmp(O.colormode,'scale')
+        sq = strjoin(cellfun(@(l) sprintf('%s%d:%s%d',l,rows(1),l,nr),L(gc),'UniformOutput',false),' ');
+        cf{end+1} = sprintf(['<conditionalFormatting sqref="%s"><cfRule type="colorScale" priority="%d"><colorScale>' ...
+          '%s%s</colorScale></cfRule></conditionalFormatting>'],sq,numel(cf)+1, ...
+          sprintf('<cfvo type="num" val="%.15g"/>',pts), ...
+          sprintf('<color rgb="FF%s"/>',rgbHex(cmap(bin(pts(1)),:)),rgbHex(cmap(bin(pts(2)),:)),rgbHex(cmap(bin(pts(3)),:)))); %#ok<AGROW>
+      end
     end
   end
 
@@ -252,6 +294,36 @@ function [S,txt] = sheetCells(C,O,M)
     f = ftex{j};
     if ~any(structfun(@(x) ~isempty(x),f)), continue; end
     xf(itex(j)) = styleIndex(M,mergeFormat(M.fmt(xf(itex(j))),f));
+  end
+
+  % number formats: formats of the columns (colformat), otherwise the
+  % significant digits (cells without the number format of a color rule)
+  if nr > hdr && (O.digits > 0 || ~isempty(O.colformat))
+    nfc = repmat({''},1,nc); F = O.colformat; if isempty(F), F = struct('cols',{}); end
+    for fi = 1:numel(F)
+      if iscellstr(F(fi).cols) || ischar(F(fi).cols), fc = find(ismember(names,cellstr(F(fi).cols))); %#ok<ISCLSTR>
+      else, fc = F(fi).cols(F(fi).cols >= 1 & F(fi).cols <= nc); end
+      nfc(fc) = {F(fi).format};
+    end
+    [r,k] = find(kind == 1); ok = r > hdr; r = r(ok); k = k(ok);
+    i = sub2ind([nr nc],r,k); code = reshape(nfc(k),[],1); isc = ~cellfun('isempty',code);
+    if O.digits > 0 && any(~isc)
+      x = num(i(~isc)); d = zeros(size(x)); z = x ~= 0 & isfinite(x);
+      d(z) = max(0,min(10,O.digits - 1 - floor(log10(abs(x(z))))));
+      q = round(x .* 10.^d);                                        % (without trailing zeros)
+      for j = 1:10, t = d > 0 & mod(q,10) == 0; q(t) = q(t) / 10; d(t) = d(t) - 1; end
+      code(~isc) = arrayfun(@(n) ['0' repmat('.',1,n > 0) repmat('0',1,n)],d,'UniformOutput',false);
+    end
+    use = ~cellfun('isempty',code); i = i(use); code = code(use); isc = isc(use);
+    if ~isempty(i)
+      [u,~,ui] = unique(strcat(arrayfun(@num2str,xf(i),'UniformOutput',false),'|',code));
+      for j = 1:numel(u)
+        ij = find(ui == j); f = M.fmt(xf(i(ij(1))));
+        if isc(ij(1)) || isequal(f.nf,0)
+          f.nf = code{ij(1)}; xf(i(ij)) = styleIndex(M,f);
+        end
+      end
+    end
   end
 
   % column widths (characters)
@@ -266,7 +338,7 @@ function [S,txt] = sheetCells(C,O,M)
   w = min(60,w + 1);
 
   txt = reshape(T(kind == 2),[],1);
-  S = struct('kind',kind,'num',num,'sid',zeros(nr,nc),'xf',xf,'width',w,'hdr',hdr,'cf',{cf},'filter','');
+  S = struct('kind',kind,'num',num,'sid',zeros(nr,nc),'xf',xf,'width',w,'hdr',hdr,'fixcols',nfix*(nfix < nc),'cf',{cf},'filter','');
   if hdr, S.filter = sprintf('A1:%s%d',L{max(1,nc)},nr); end
 end
 % =========================================================================
@@ -294,8 +366,14 @@ function x = sheetXML(S,si,ns0,rel)
   end
   if nr*nc > 0, dim = sprintf('A1:%s%d',L{nc},nr); else, dim = 'A1'; end
   sv = sprintf('<sheetView workbookViewId="0"%s>',repmat(' tabSelected="1"',1,si == 1));
-  if S.hdr && nr > 1
+  ys = S.hdr && nr > 1; xs = S.fixcols; % frozen header and first columns
+  if ys && xs
+    sv = [sv sprintf(['<pane xSplit="%d" ySplit="1" topLeftCell="%s2" activePane="bottomRight" state="frozen"/>' ...
+      '<selection pane="topRight"/><selection pane="bottomLeft"/><selection pane="bottomRight"/>'],xs,L{xs+1})];
+  elseif ys
     sv = [sv '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft"/>'];
+  elseif xs
+    sv = [sv sprintf('<pane xSplit="%d" topLeftCell="%s1" activePane="topRight" state="frozen"/><selection pane="topRight"/>',xs,L{xs+1})];
   end
   cols = sprintf('<col min="%d" max="%d" width="%0.1f" customWidth="1"/>',[1:nc; 1:nc; S.width]);
   if ~isempty(cols), cols = ['<cols>' cols '</cols>']; end
@@ -308,8 +386,14 @@ end
 function x = stylesXML(M,ns0)
 %stylesXML. XML of the styles (fonts, fills, and cell formats of M).
   part = @(m) mapList(m);
-  fo = part(M.font); fi = part(M.fill); xf = part(M.xf);
-  x = sprintf(['<styleSheet %s><fonts count="%d">%s</fonts><fills count="%d">%s</fills>' ...
+  fo = part(M.font); fi = part(M.fill); xf = part(M.xf); nf = part(M.numfmt);
+  nfx = '';
+  if ~isempty(nf)
+    nfx = [num2cell(163 + (1:numel(nf))); xmlText(nf)];
+    nfx = sprintf('<numFmt numFmtId="%d" formatCode="%s"/>',nfx{:});
+    nfx = sprintf('<numFmts count="%d">%s</numFmts>',numel(nf),nfx);
+  end
+  x = sprintf(['<styleSheet %s>' strrep(nfx,'%','%%') '<fonts count="%d">%s</fonts><fills count="%d">%s</fills>' ...
     '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' ...
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' ...
     '<cellXfs count="%d">%s</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' ...
@@ -330,7 +414,8 @@ end
 % =========================================================================
 function f = cellFormat(varargin)
 %cellFormat. Format of a cell: bold bf, italic it, text color fc, cell color
-%  bc (RGB hex), and number format nf (0 general, 2 0.00) with the
+%  bc (RGB hex), and number format nf (0 general, 2 0.00, or format code
+%  such as '0.0') with the
 %  defaults of the normal cell and the fields given as name-value pairs.
   f = struct('bf',0,'it',0,'fc','','bc','','nf',0);
   for i = 1:2:numel(varargin), f.(varargin{i}) = varargin{i+1}; end
@@ -361,8 +446,16 @@ function id = styleIndex(M,f)
     fi = mapIndex(M.fill,sprintf(['<fill><patternFill patternType="solid"><fgColor rgb="FF%s"/>' ...
       '<bgColor indexed="64"/></patternFill></fill>'],f.bc));
   end
-  id = mapIndex(M.xf,sprintf('<xf numFmtId="%d" fontId="%d" fillId="%d" borderId="0" xfId="0"%s%s%s/>',f.nf,fo,fi, ...
-    repmat(' applyNumberFormat="1"',1,f.nf > 0),repmat(' applyFont="1"',1,fo > 0),repmat(' applyFill="1"',1,fi > 0)));
+  nf = f.nf; % (number format id or format code)
+  if ischar(nf)
+    switch nf
+      case '0',    nf = 1;
+      case '0.00', nf = 2;
+      otherwise,   nf = 164 + mapIndex(M.numfmt,nf); % (custom formats)
+    end
+  end
+  id = mapIndex(M.xf,sprintf('<xf numFmtId="%d" fontId="%d" fillId="%d" borderId="0" xfId="0"%s%s%s/>',nf,fo,fi, ...
+    repmat(' applyNumberFormat="1"',1,nf > 0),repmat(' applyFont="1"',1,fo > 0),repmat(' applyFill="1"',1,fi > 0)));
   if ~isKey(M.fmt,id), M.fmt(id) = f; end
 end
 % =========================================================================
@@ -425,6 +518,10 @@ function [cmap,bin,pts,nf] = ruleMap(R,v)
     pts  = [1 3.5 6]; nf = 2;
     return
   end
+  rt = ischar(R.map) && strcmp(R.map,'ratings');
+  if rt % green (1) - yellow (3.5) - red (6) of the HTML tables
+    R.map = [108 192 106; 244 216 76; 227 93 79] / 255; R.lim = [1 6];
+  end
   if ischar(R.map)
     try
       cmap = cat_io_colormaps(R.map,64);
@@ -433,9 +530,14 @@ function [cmap,bin,pts,nf] = ruleMap(R,v)
     end
   else
     cmap = R.map;
+    if size(cmap,1) < 64 % (interpolated colors of short maps)
+      cmap = interp1(linspace(0,1,size(cmap,1)),cmap,linspace(0,1,64));
+    end
   end
   lim = R.lim; v = v(isfinite(v));
-  if isempty(lim) && isempty(v), lim = [0 1]; elseif isempty(lim), lim = [min(v) max(v)]; end
+  if isempty(lim), lim = [nan nan]; end
+  if isnan(lim(1)), if isempty(v), lim(1) = 0; else, lim(1) = min(v); end, end
+  if isnan(lim(2)), if isempty(v), lim(2) = lim(1) + 1; else, lim(2) = max(v); end, end
   if lim(2) <= lim(1), lim(2) = lim(1) + 1; end
   n   = size(cmap,1);
   bin = @(x) 1 + round((min(max(x,lim(1)),lim(2)) - lim(1)) / (lim(2) - lim(1)) * (n-1));

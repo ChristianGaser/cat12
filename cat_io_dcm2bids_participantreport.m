@@ -52,14 +52,17 @@ function varargout = cat_io_dcm2bids_participantreport(action,varargin)
 %  images. The design is the study design of the report figure (colormap.
 %  json of the study directory, see cat_io_dcm2bids_reportfig), the
 %  organization and website are the Name and the first link of the study
-%  JSON, and the institute is given by the DICOM header.
+%  JSON, the study is the Name of the sub-study of the session (studyName
+%  of the phenotypic data, see cat_io_dcm2bids_study, otherwise the
+%  database name) with its link, and the institute is given by the DICOM
+%  header.
 %
 %  varargout = cat_io_dcm2bids_participantreport(action,varargin)
 %
 %  Actions (see the help of the local functions):
 %    Ppdf = cat_io_dcm2bids_participantreport('writeReports',Poutdir,job[,Psub])
 %    Ppdf = cat_io_dcm2bids_participantreport('writeReport',R,Pout,popts,G)
-%    Ppdf = cat_io_dcm2bids_participantreport('demo',Pout[,layout,langs,Pstudy])
+%    Ppdf = cat_io_dcm2bids_participantreport('demo',Pout[,layout,langs,Pstudydir])
 %    k    = cat_io_dcm2bids_participantreport('layouts',job)  (letters of the layouts, '' for none)
 %    L    = cat_io_dcm2bids_participantreport('language',lang[,Pstudydir])
 %    R    = cat_io_dcm2bids_participantreport('sessionData',Poutdir,job[,Psub])
@@ -109,7 +112,8 @@ function Ppdf = writeReports(Poutdir,job,Psub)
   G     = designOf(job);
   for ri = 1:numel(R)
     try
-      Ppdf = [Ppdf writeReport(R(ri),Pout,popts,G)]; %#ok<AGROW>
+      Gr = G; Gr.study = studyTexts(job,R(ri).studyName); % (sub-study of the session)
+      Ppdf = [Ppdf writeReport(R(ri),Pout,popts,Gr)]; %#ok<AGROW>
     catch e
       cat_io_cprintf('err','  Participant report of %s failed: %s (%s, line %d)\n',R(ri).name,e.message,e.stack(1).name,e.stack(1).line);
     end
@@ -119,7 +123,8 @@ end
 function Ppdf = writeReport(R,Pout,popts,G)
 %writeReport. Report PDFs of the session R (see sessionData) for each
 %  layout and language of popts (see reportOptions) with the design G (see
-%  designOf) in the subdirectories <Layout>-<lang> of the directory Pout
+%  designOf, with the texts of the study of the session, see studyTexts)
+%  in the subdirectories <Layout>-<lang> of the directory Pout
 %  (long name of the layout, see layoutName, e.g. Sidebar-en), i.e.
 %  <Layout>-<lang>/<name>_participantreport_<lang>.pdf (M, S, I, L) and
 %  Flyer-<lang>/<name>_DZPGflyer_<lang>.pdf (F), where the
@@ -164,16 +169,18 @@ function Ppdf = demo(Pout,layout,langs,Pstudy)
 %demo. Participant reports of the CAT templates with placeholder identity
 %  and values (see demoSession) for the selection of the layout and the
 %  test of the languages: layouts (letters, see layouts, default 'MSILF'),
-%  languages (default {'en'}, e.g. {'en','de-en'}), and the study JSON of
-%  the design (default DZPG), in Pout.
+%  languages (default {'en'}, e.g. {'en','de-en'}), and the study directory
+%  of the design (default DCM2BIDS/studies/DZPG), in Pout.
   Pcat = fileparts(mfilename('fullpath'));
   if nargin < 2 || isempty(layout), layout = 'MSILF'; end
   if nargin < 3 || isempty(langs), langs = {'en'}; end
-  if nargin < 4 || isempty(Pstudy), Pstudy = fullfile(Pcat,'DCM2BIDS','studies','DZPG','study.json'); end
-  job   = struct('subdir','DEMO','dataset',struct('study',Pstudy), ...
+  if nargin < 4 || isempty(Pstudy), Pstudy = fullfile(Pcat,'DCM2BIDS','studies','DZPG'); end
+  if exist(Pstudy,'file') == 2, Pstudy = fileparts(Pstudy); end % (file of the study directory)
+  job   = struct('subdir','DEMO','dataset',struct('studydir',{{Pstudy}}), ...
     'opts',struct('participantreport',struct('layout',char(layout),'lang',{cellstr(langs)})));
   popts = reportOptions(job);
-  Ppdf  = writeReport(demoSession,Pout,popts,designOf(job));
+  G     = designOf(job); G.study = studyTexts(job,'');
+  Ppdf  = writeReport(demoSession,Pout,popts,G);
 end
 % =========================================================================
 function s = layoutName(k)
@@ -186,8 +193,7 @@ function popts = reportOptions(job)
 %  cat_io_dcm2bids_defaults): layouts (letters, see layouts), languages
 %  (separate PDFs, 'de-en' for one PDF with the German and English pages),
 %  reference models ('' for DCM2BIDS/participantreport/norms.json), and
-%  the study directory (directory of the study JSON, for the language
-%  files).
+%  the study directory (for the language files).
   popts = struct('layout','SF','lang',{{'en','de'}},'norms','','studydir','');
   if isfield(job,'opts') && isfield(job.opts,'participantreport')
     for fn = fieldnames(job.opts.participantreport)', popts.(fn{1}) = job.opts.participantreport.(fn{1}); end
@@ -197,9 +203,7 @@ function popts = reportOptions(job)
   popts.lang = regexprep(lower(strtrim(cellstr(popts.lang))),'-+','-');
   popts.lang = popts.lang(~cellfun('isempty',popts.lang));
   [~,ui] = unique(popts.lang,'stable'); popts.lang = popts.lang(sort(ui));
-  if isfield(job,'dataset') && isfield(job.dataset,'study') && ~isempty(job.dataset.study)
-    popts.studydir = fileparts(char(job.dataset.study));
-  end
+  St = cat_io_dcm2bids_study('ofJob',job); popts.studydir = St.dir;
 end
 % =========================================================================
 function k = layouts(job)
@@ -254,19 +258,28 @@ function G = designOf(job)
   Ps        = D.Logos(~strcmpi(cellfun(@(p) spm_file(p,'filename'),D.Logos,'UniformOutput',false),'CAT.png'));
   G.Plogo   = ''; if ~isempty(Ps), G.Plogo = Ps{end}; end
   G.cm      = interp1([0 0.5 1],[0.36 0.29 0.32; 0.70 0.58 0.62; 0.97 0.89 0.91],linspace(0,1,256)); % thickness 2 to 4 mm
-  G.study   = struct('Study','','Organization','','Website','');
-  if isfield(job,'subdir'), G.study.Study = job.subdir; end
-  if isfield(job,'dataset') && isfield(job.dataset,'study') && exist(char(job.dataset.study),'file')
-    try
-      S = jsondecode(fileread(char(job.dataset.study)));
-      if isfield(S,'Name'), G.study.Organization = char(S.Name); end
-      if isfield(S,'ReferencesAndLinks') && ~isempty(S.ReferencesAndLinks) % (empty list: [])
-        w = cellstr(S.ReferencesAndLinks); w = w(~cellfun('isempty',regexp(w,'^(https?://|www\.)','once')));
-        if ~isempty(w), G.study.Website = regexprep(w{1},'^https?://|/$',''); end
-      end
-    catch e
-      cat_io_cprintf('warn','  Participant report: study JSON not read (%s).\n',e.message);
-    end
+  G.study   = studyTexts(job,'');
+end
+% =========================================================================
+function s = studyTexts(job,name)
+%studyTexts. Texts of the study of a session with the sub-study name (e.g.
+%  'JE7', '' for none, see substudy in cat_io_dcm2bids_study): the study
+%  (Name of the sub-study, otherwise the database name), the organization
+%  (Name of the study JSON of the study directory), and the website (first
+%  link of the sub-study, otherwise of the study).
+  s = struct('Study','','Organization','','Website','');
+  if isfield(job,'subdir'), s.Study = job.subdir; end
+  try
+    St = cat_io_dcm2bids_study('ofJob',job);
+    D  = cat_io_dcm2bids_study('substudy',St,name);
+  catch e
+    cat_io_cprintf('warn','  Participant report: study JSON not read (%s).\n',e.message); return
+  end
+  if ~isempty(D.Project), s.Organization = D.Project; end
+  if ~isempty(D.Study),   s.Study = D.Study; end
+  if isfield(D,'ReferencesAndLinks') && ~isempty(D.ReferencesAndLinks) % (empty list: [])
+    w = cellstr(D.ReferencesAndLinks); w = w(~cellfun('isempty',regexp(w,'^(https?://|www\.)','once')));
+    if ~isempty(w), s.Website = regexprep(w{1},'^https?://|/$',''); end
   end
 end
 % =========================================================================
@@ -348,7 +361,7 @@ function R = sessionData(Poutdir,job,Psub)
       r = struct('sub',sub,'ses',ses,'name',name,'bn',bn, ...
         'T1w',fil{ti},'c0',first(byName('c0','.nii')),'atlas',first(byName('lotter2025_','.nii')),'DEC','', ...
         'segus','','qc','','sidecar','','Rigid',eye(4),'face',[0 -1.1 0.98 100],'surf',struct('kind','','P',{{}}), ...
-        'id',struct(),'inst',struct('Institution','','Address',''),'field',NaN,'age',NaN);
+        'id',struct(),'inst',struct('Institution','','Address',''),'field',NaN,'age',NaN,'studyName','');
       % segmentation values and original sidecar (database source of the T1w)
       base = regexprep(spm_file(src{ti},'filename'),'^m(anon_)?|\.nii(\.gz)?$','');
       r.segus   = existing({fullfile(Poutdir,Pd,['catDCM2BIDSsegus_' bn '.json']), fullfile(fileparts(src{ti}),['catDCM2BIDSsegus_' base '.json'])});
@@ -406,6 +419,9 @@ function r = sidecarData(r)
   r.inst  = struct('Institution',char(string(f('InstitutionName'))), ...
     'Address',regexprep(char(string(f('InstitutionAddress'))),'\s*,\s*',', '));
   r.field = double(fieldOf(J,'MagneticFieldStrength',NaN));
+  % sub-study of the session (phenotypic data of the database session)
+  ph = cat_io_dcm2bids_phenotypic('sessionData',fileparts(fileparts(r.sidecar)));
+  if isfield(ph,'studyName'), r.studyName = char(string(ph.studyName)); end
 end
 % =========================================================================
 function R = demoSession
@@ -450,7 +466,7 @@ function R = demoSession
     'segus','','qc','','sidecar','','Rigid',eye(4),'face',[0 -1.1 0.98 100],'surf',struct('kind','data','P',{{}}), ...
     'id',struct('PID','P0012','Name','Max Mustermann','Birth','1980-01-01','Sex','M','Weight',78, ...
     'Scan',char(datetime('now','Format','yyyy-MM-dd'))),'inst',struct('Institution','Example Institute of Radiology', ...
-    'Address','Example Street 1, 00000 City (placeholder)'),'field',3,'age',NaN);
+    'Address','Example Street 1, 00000 City (placeholder)'),'field',3,'age',NaN,'studyName','');
   R.age = ageOf(R.id.Birth,R.id.Scan); R.surfdata = S; R.values = struct('GMV',612,'WMV',548,'CT',2.31,'HCV',7.9,'SQR',2.1);
 end
 % =========================================================================

@@ -112,6 +112,7 @@ function writeReadme(type,Pdir,job,level)
         '  ses-*/catDCM2BIDSmaff8.mat                 affine registration of the session to MNI space'
         '  ses-*/catDCM2BIDSphenotypic.json           phenotypic data of the session (user tables)'
         '  catDCM2BIDSsites.json                      site abbreviations of the scanners (BIDS labels, never changed)'
+        '  catDCM2BIDSstudy.json                      files of the study directory used by the last run'
         '  catDCM2BIDSanonymization.json              numbers and date offsets of the anonymization level 2, i.e. the'
         '                                             key of the anonymized data (never changed)'
         '  catDCM2BIDStmp_*                           temporary directories (removed automatically)'
@@ -188,7 +189,7 @@ function writeReadme(type,Pdir,job,level)
         '  sub-<label>/sub-<label>_sessions.tsv  sessions (site, age, weight, orientation rating, phenotypic data)'
         '  participants.tsv/.json                participants (age, sex)'
         '  derivatives/catDCM2BIDS/              quality control, segmentation, DTI, and rs-fMRI measures and maps'
-        '  dataset_description.json, README.md   description of the dataset (study JSON and study README of the batch)'
+        '  dataset_description.json, README.md   description of the dataset (study.json and readme.txt of the study directory)'
         '  catDCM2BIDSdb.mat                     settings of the batch that define the BIDS structure'
         ''}; levelText(level); {
         ''
@@ -216,7 +217,7 @@ function writeReadme(type,Pdir,job,level)
         '  render/<BIDSsubdir>/      rendered slices of the BIDS images (per image type, and per session: sessions-full PDF,'
         '                            session-overview and session-anat PNG)'
         '  report_<BIDSsubdir>_<design>.pdf   report figure (one PDF per design, e.g. CAT_bright)'
-        '  report_<BIDSsubdir>.xlsx           report tables as Excel file with colored ratings'
+        '  report_<BIDSsubdir>.xlsx           report tables as Excel file (colored ratings, age, sex, and counts)'
         ''}; levelText(level); {
         ''
         'Can be removed: created again by the batch.'
@@ -307,6 +308,8 @@ function txt = mainText(Poutdir,job)
   set = sprintf('output level %d (%s), anonymization %d, preprocessing %d (%s, level %g), DICOM export %d', ...
     o.output,outs{min(end,max(0,o.output)+1)},o.anonymize,o.preprocessing,pps{min(end,max(0,o.preprocessing)+1)}, ...
     o.pplevel,o.dicomexport);
+  St = cat_io_dcm2bids_study('ofJob',job);
+  if ~isempty(St.dir), set = sprintf('%s, study %s',set,St.name); end
   if isfield(job,'dataset') && isfield(job.dataset,'Pprotocoldirs') && ~isempty(char(job.dataset.Pprotocoldirs))
     set = sprintf('%s, protocols %s',set,strjoin(spm_file(cellstr(job.dataset.Pprotocoldirs),'basename'),', '));
   end

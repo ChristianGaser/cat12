@@ -94,17 +94,31 @@ function writeReportTables(Poutdir,job)
   [cols,desc] = sessionColumns(types,tnam);
   X(end+1) = writeReport(fullfile(Preport,['sessions.' fmt]),E,cols,desc,fmt);
   Q = projectRecords(S,E,job.subdir,types,tnam);
-  Pdict = {}; if isfield(job,'dataset') && isfield(job.dataset,'Pcenterdict'), Pdict = job.dataset.Pcenterdict; end
+  St = cat_io_dcm2bids_study('ofJob',job); Pdict = {St.sites}; % (site dictionary of the study directory)
   col = cat_io_dcm2bids_protocols('siteColors',Pdict,fullfile(Poutdir,'catDCM2BIDSdb'),{Q.site}); % (site dictionary)
   [Q.color] = col{:};
   [cols,desc] = projectColumns(types,tnam);
   X(end+1) = writeReport(fullfile(Preport,['project.' fmt]),Q,cols,desc,fmt);
   fprintf('  Report tables: %s\n',Preport);
 
-  % Excel file of the tables (project, sessions, and scans)
-  mode = 'fixed'; if isfield(job.opts,'reportxlsx'), mode = job.opts.reportxlsx; end
+  % Excel file of the tables (project, sessions, and scans) with the colors
+  % of the sites as the report figure: the site dictionary, otherwise the
+  % discrete colors of the (first) design in the order of the site labels
+  % (see setupFigure of cat_io_dcm2bids_reportfig)
+  mode  = 'fixed'; if isfield(job.opts,'reportxlsx'), mode = job.opts.reportxlsx; end
+  sites = unique({E.site}); sites(cellfun('isempty',sites)) = [];
+  scol  = containers.Map('KeyType','char','ValueType','char');
+  try
+    Pd  = cat_io_dcm2bids_reportfig('reportDesigns',job); 
+    D   = cat_io_dcm2bids_reportfig('loadDesign',Pd{1});
+    pal = cat_io_dcm2bids_reportfig('colormapOf',D.Discrete,max(1,numel(sites)));
+    for si = 1:numel(sites), scol(sites{si}) = sprintf('%02X%02X%02X',round(255*pal(si,:))); end
+  end %#ok<TRYNC> (without design: dictionary colors only)
+  for qi = 1:numel(Q)
+    if ischar(Q(qi).color) && ~isempty(regexp(Q(qi).color,'^#[0-9A-Fa-f]{6}$','once')), scol(Q(qi).site) = upper(Q(qi).color(2:end)); end
+  end
   writeWorkbook(fullfile(Poutdir,[job.BIDSdir '-report'],sprintf('report_%s.xlsx',job.BIDSsubdir)), ...
-    X([end end-1 1:end-2]),mode);
+    X([end end-1 1:end-2]),mode,scol);
 
   % regional results of each session
   writeRegionTables(fullfile(Poutdir,[job.BIDSdir '-report'],'regions',job.BIDSsubdir),S,fmt);
@@ -473,9 +487,9 @@ function [cols,desc] = scanColumns(type)
 %  tissue volumes of the segmentation for anat, DTI measures for dwi, and
 %  rs-fMRI measures for func types, '' for the table of all scans).
   C = {
-    'dataset'             'BIDS (protocol) directory of the scan'
     'participant_id'      'BIDS label of the subject'
     'session_id'          'BIDS label of the session'
+    'dataset'             'BIDS (protocol) directory of the scan'
     'site'                'site (abbreviation of the site dictionary)'
     'age'                 'age at the session in years'
     'sex'                 'sex of the participant (M, F, O)'
@@ -581,9 +595,9 @@ end
 function [cols,desc] = sessionColumns(types,tnam)
 %sessionColumns. Columns of the session table with their description.
   C = {
-    'dataset'        'BIDS (protocol) directory'
     'participant_id' 'BIDS label of the subject'
     'session_id'     'BIDS label of the session'
+    'dataset'        'BIDS (protocol) directory'
     'site'           'site (abbreviation of the site dictionary)'
     'age'            'age at the session in years'
     'sex'            'sex of the participant (M, F, O)'
@@ -684,7 +698,7 @@ function X = writeReport(Ptable,R,cols,desc,fmt)
   X = struct('name',spm_file(Ptable,'basename'),'data',{T},'marks',{cols(contains(desc,'(marks'))});
 end
 % =========================================================================
-function writeWorkbook(P,X,mode)
+function writeWorkbook(P,X,mode,scol)
 %writeWorkbook. Excel file P of the report tables X (one sheet per table,
 %  see writeReport and cat_io_xls) with the colors of the ratings as in the
 %  report figure (mode 'fixed', see opts.reportxlsx) or as color scale
@@ -692,34 +706,106 @@ function writeWorkbook(P,X,mode)
 %  colors of the protocol status and of the sites (color column of the
 %  project table), empty cells for missing values, and a last sheet with
 %  the abbreviations of the tables and renderings (see abbreviations;
-%  mode 'none' - no file).
+%  mode 'none' - no file). The columns alternate white and 5% gray, the
+%  header and the first columns (project 3, sessions and scans 2: subject
+%  and session) are bold, 10% gray, and frozen, the rows alternate white
+%  and 5% gray, numbers have 3 significant digits (ages one decimal), and
+%  further columns have light colors (see sheetColors): the sites (light
+%  colors of the sites scol, map of the site label to RGB hex, see 
+%  writeReportTables; color column of the project table: full color), the
+%  sex, and the protocol status with its deviations (text colors).
   if exist(P,'file'), delete(P); end
   if ~ismember(mode,{'fixed','scale'}), return; end
-  stat = {'conform','semiconform','nonconform'; '1','3','5.5'}; % ratings of the status colors (as the report figure)
+  if nargin < 4, scol = containers.Map('KeyType','char','ValueType','char'); end
+  stat = {'conform','semiconform','nonconform'; 1,3,5.5};      % ratings of the status colors (as the report figure)
+  mc   = min(1,max(0,cat_io_colormaps('marks+',40)));          % (colors of the marks, see markColor of cat_io_xls)
+  stat(3,:) = cellfun(@(m) sprintf('%02X%02X%02X',round(255 * 0.8 * mc(min(size(mc,1)-3,max(1,floor(m/9.5*size(mc,1)))),:))), ...
+    stat(2,:),'UniformOutput',false);                          % (20% darker text colors)
+  sexc = {'M','F'; 'BDD7EE','F6C6C2'};                         % light blue and red of the sex
   C    = {X.data};
   for xi = 1:numel(C)
-    for k = find(strcmp(C{xi}(1,:),'protocol_status'))
+    for k = find(strcmp(C{xi}(1,:),'site'))
       for r = 2:size(C{xi},1)
-        i = find(strcmp(C{xi}{r,k},stat(1,:)),1);
-        if ~isempty(i), C{xi}{r,k} = sprintf('\\bf\\color[marks]{%s}%s',stat{2,i},C{xi}{r,k}); end
+        s = C{xi}{r,k};
+        if ischar(s) && isKey(scol,s)
+          c = sscanf(scol(s),'%2x')' / 255; c = 0.35 * c + 0.65; % (light color)
+          C{xi}{r,k} = sprintf('\\cellcolor[HTML]{%02X%02X%02X}%s',round(255*c),s);
+        end
+      end
+    end
+    for k = find(strcmp(C{xi}(1,:),'sex'))
+      for r = 2:size(C{xi},1)
+        i = find(strcmp(C{xi}{r,k},sexc(1,:)),1);
+        if ~isempty(i), C{xi}{r,k} = sprintf('\\cellcolor[HTML]{%s}%s',sexc{2,i},C{xi}{r,k}); end
+      end
+    end
+    ks = find(strcmp(C{xi}(1,:),'protocol_status'),1); kd = find(strcmp(C{xi}(1,:),'protocol_deviations'),1);
+    for r = 2:size(C{xi},1)
+      if isempty(ks), break; end
+      i = find(strcmp(C{xi}{r,ks},stat(1,:)),1);
+      if isempty(i), continue; end
+      C{xi}{r,ks} = sprintf('\\bf\\color[HTML]{%s}%s',stat{3,i},C{xi}{r,ks});
+      if ~isempty(kd) && ischar(C{xi}{r,kd}) && ~isempty(C{xi}{r,kd})
+        C{xi}{r,kd} = sprintf('\\color[HTML]{%s}%s',stat{3,i},C{xi}{r,kd});
       end
     end
     for k = find(strcmp(C{xi}(1,:),'color'))
+      kc = find(strcmp(C{xi}(1,:),'site'),1);
       for r = 2:size(C{xi},1)
-        h = C{xi}{r,k};
+        h = C{xi}{r,k}; 
+        if ~(ischar(h) && ~isempty(regexp(h,'^#[0-9A-Fa-f]{6}$','once'))) && ~isempty(kc) && ischar(X(xi).data{r,kc}) && isKey(scol,X(xi).data{r,kc})
+          h = ['#' scol(X(xi).data{r,kc})]; % (color of the design)
+        end
         if ischar(h) && ~isempty(regexp(h,'^#[0-9A-Fa-f]{6}$','once')), C{xi}{r,k} = ['\cellcolor[HTML]{' h(2:end) '}' h]; end
       end
     end
   end
   % abbreviations of the tables and renderings (last sheet)
   C{end+1} = abbreviations; 
-  opt = struct('sheet',[{X.name} {'abbreviations'}],'colorscale',[cellfun(@(c) struct('cols',{c},'map','marks'),{X.marks},'UniformOutput',false) {[]}], ...
-    'colormode',mode);
+  R = cell(1,numel(C)); fix = ones(1,numel(C)); 
+  for xi = 1:numel(X)
+    R{xi} = sheetColors(X(xi).data,X(xi).marks);
+    if strcmp(X(xi).name,'project'), fix(xi) = 3; else, fix(xi) = 2; end
+  end
+  age = struct('cols',{{'age','age_mean','age_std','age_min','age_max'}},'format','0.0'); % (ages with one decimal)
+  opt = struct('sheet',[{X.name} {'abbreviations'}],'fixcols',num2cell(fix),'colorscale',R, ...
+    'colformat',age,'colormode',mode);
   try
     cat_io_xls(P,C,opt);
     fprintf('  Report Excel file: %s\n',P);
   catch e
     cat_io_cprintf('err','  Report Excel file not written (%s).\n',e.message);
+  end
+end
+% =========================================================================
+function R = sheetColors(T,marks)
+%sheetColors. Color rules of the columns of a sheet with the table T (header
+%  and rows, see colorscale of cat_io_xls): ratings (marks) green-yellow-red
+%  as the HTML tables (empty: white), age blue (0) - white (50) - red (100
+%  years), z-scores blue (-3) - white - red (+3), percentage of males red
+%  (0) - white (50) - blue (100), and numbers of subjects,
+%  sessions, and scans (more is better) white (0) - yellow (maximum of the
+%  column, of the project table without the rows of all sites), i.e. light
+%  colors (the sex and protocol status are colored as text cells, see
+%  writeWorkbook).
+  hdr = T(1,:);
+  bwr = [158 195 240; 255 255 255; 242 166 160] / 255; % light blue-white-red
+  R = struct('cols',{marks, ...
+                     hdr(~cellfun('isempty',regexp(hdr,'^age(_mean|_min|_max)?$','once'))), ...
+                     hdr(~cellfun('isempty',regexp(hdr,'_z$','once'))), ...
+                     {'males'}}, ...
+             'map',  {'ratings',bwr,bwr,flipud(bwr)}, ...
+             'lim',  {[],[0 100],[-3 3],[0 100]}, ...
+             'empty',{'FFFFFF','','',''});
+  % numbers (one rule per column with the maximum of the rows of the sites)
+  cnt  = find(~cellfun('isempty',regexp(hdr, ...
+    '^(subjects|sessions|scans|sessions_per_subject|scans_per_session|.+_per_subject|.+_n|dwi_mix_scans)$','once')));
+  rows = 2:size(T,1); 
+  sc   = find(strcmp(hdr,'site'),1);
+  if any(strcmp(hdr,'project')) && ~isempty(sc), rows = rows(~strcmp(T(rows,sc),'all')); end
+  for k = cnt
+    x = T(rows,k); x = [x{cellfun(@(v) isnumeric(v) && isscalar(v),x)}];
+    R(end+1) = struct('cols',{hdr(k)},'map',[1 1 1; 1 230/255 128/255],'lim',[0 max([x(isfinite(x)) 0])],'empty',''); %#ok<AGROW>
   end
 end
 % =========================================================================
@@ -787,6 +873,7 @@ function A = abbreviations
     'MNI'    'Montreal Neurological Institute template space' 'renderings'
     'BIDS'   'Brain Imaging Data Structure' 'general'
     };
+  [~,si] = sort(lower(A(:,1))); A = A(si,:); % (alphabetically)
   A = [{'abbreviation','description','context'}; A];
 end
 % =========================================================================

@@ -5,7 +5,9 @@ function [ok,res] = cat_DCM2BIDS_selftest(Pdata,Pout,tests,levels)
 %  and the evaluation of the preprocessing levels (opts.pplevel) by the
 %  processing time and the accuracy of the measures in relation to level 1.
 %  The tests use the DZPG pilot data, i.e. the data directory Pdata with
-%  DCM/DCM_pilots/<site> and protocols (DZPG3T and sites.json). The test
+%  DCM/DCM_pilots/<site> and protocols (DZPG3T and an optional sites.json,
+%  otherwise the example of DCM2BIDS/studies/example, copied to the study
+%  directory of the tests). The test
 %  data are selected by their structure (and not by names):
 %    site_jena_JE7                 .. the first two subjects with sessions
 %                                     <subject>_MR<n>_<date> (both sessions
@@ -35,8 +37,9 @@ function [ok,res] = cat_DCM2BIDS_selftest(Pdata,Pout,tests,levels)
 %            'inputs'    - split and copied series, flat DICOM folder,
 %                          protocol tables, output 0, and UTF-8 paths
 %            'phenotypic'- phenotypic data tables (matching to the sessions,
-%                          sessions files, conflicts, key columns by number,
-%                          no names in BIDS, persistence, corrected tables)
+%                          sessions files, conflicts, key columns by the
+%                          sidecar, no names in BIDS, persistence, corrected
+%                          tables, sub-studies, versions, removed tables)
 %            'export'    - anonymized DICOM export (zip files, tables,
 %                          reimport, repeated run, protocol scans of a
 %                          JSON-only import, cleaning, mosaic defacing)
@@ -134,8 +137,13 @@ function E = setup(Pdata,Pout)
   Fa    = dir(fullfile(E.TU,'*_ADC')); E.ADC = fullfile(E.TU,Fa(1).name);
   B     = dir(fullfile(P,'site_berlin_pilot202511')); B = B([B.isdir] & ~startsWith({B.name},'.'));
   E.BER = fullfile(P,'site_berlin_pilot202511',B(1).name);
-  E.dataset = struct('Pprotocoldirs',{{fullfile(Pdata,'protocols','DZPG3T')}}, ...
-    'Pcenterdict',{{fullfile(Pdata,'protocols','sites.json')}});
+  % study directory of the tests with the site dictionary of the data
+  % directory (otherwise of the example study of CAT)
+  E.study = fullfile(Pout,'studydir'); fresh(E.study); mkdir(E.study);
+  Psites  = fullfile(Pdata,'protocols','sites.json');
+  if ~exist(Psites,'file'), Psites = fullfile(fileparts(which('cat_io_dcm2bids')),'DCM2BIDS','studies','example','sites.json'); end
+  copyfile(Psites,fullfile(E.study,'sites.json'));
+  E.dataset = struct('studydir',{{E.study}},'Pprotocoldirs',{{fullfile(Pdata,'protocols','DZPG3T')}});
 
   % runs of the import tests
   E.T   = fullfile(Pout,'run');
@@ -196,7 +204,7 @@ function R = testImport(E)
     s = T(2:end,strcmp(T(1,:),'site')); s = s(cellfun(@(x) (ischar(x) && ~isempty(x)) || isnumeric(x),s));
     nsite = numel(unique(cellfun(@num2str,s,'UniformOutput',false))); np = 1 + nsite*(nsite > 1);
     job.opts.reportfig.design = {'study','CAT_bright','CAT_dark'};
-    job.dataset = struct('study',{{fullfile(fileparts(which('cat_io_dcm2bids')),'DCM2BIDS','studies','DZPG','study.json')}}, ...
+    job.dataset = struct('studydir',{{fullfile(fileparts(which('cat_io_dcm2bids')),'DCM2BIDS','studies','DZPG')}}, ...
       'Pprotocoldirs',{E.dataset.Pprotocoldirs});
     designs = {'DZPG_bright','CAT_bright','CAT_dark'}; npg = zeros(1,numel(designs)); tic;
     evalc('Ppdf = cat_io_dcm2bids_reportfig(''writeReportFigure'',fullfile(E.T,''study''),job);');
@@ -222,7 +230,7 @@ function R = testImport(E)
     Q  = readcell(fullfile(Ptab{1},['project.' def.opts.tableformat]),'FileType','text');
     qs = cellfun(@num2str,Q(2:end,strcmp(Q(1,:),'site')),'UniformOutput',false); st = ~strcmp(qs,'all');
     qc = cellfun(@num2str,Q(2:end,strcmp(Q(1,:),'color')),'UniformOutput',false);
-    J  = cat_io_json(E.dataset.Pcenterdict{1}); if isstruct(J), J = num2cell(J); end
+    J  = cat_io_json(fullfile(E.study,'sites.json')); if isstruct(J), J = num2cell(J); end
     dc = cellfun(@(e) upper(char(string(e.Color))),J(cellfun(@(e) isfield(e,'Color'),J)),'UniformOutput',false);
     hex  = ~cellfun('isempty',regexp(qc,'^#[0-9A-F]{6}$','once'));
     ok   = any(st) && all(hex(st)) && numel(unique(qc(st))) == nnz(st) && any(ismember(qc(st),dc));
@@ -648,9 +656,11 @@ function R = testPhenotypic(E)
 %  names, other order than the DICOM name), birth date (dd.mm.yyyy), and 
 %  scan date with their data in the sessions files (also of a reserved 
 %  column name), subject rows with an unknown name and a visit, key 
-%  columns by number with other names, no names and birth dates in the BIDS
-%  directory, the data of the database without these tables, and a 
-%  corrected table. The tables are created from the imported data.
+%  columns of the sidecar with other names, no names and birth dates in the
+%  BIDS directory, the data of the database, a corrected table, and a
+%  sub-study with a newer table version and a removed table. The tables
+%  (phenotype_*.csv|tsv of the study directory of the test) are created
+%  from the imported data.
   R  = struct('name',{},'ok',{},'info',{});
   T  = fullfile(E.Pout,'phenotypic'); fresh(T); mkdir(T);
   DB = fullfile(T,'study','catDCM2BIDSdb'); B = fullfile(T,'study','BIDS-pseudonymized','BIDS');
@@ -673,7 +683,7 @@ function R = testPhenotypic(E)
   given  = @(s) strjoin(subsref(strsplit(s.pn,'^'),struct('type','()','subs',{{2:numel(strsplit(s.pn,'^'))}})),' ');
   family = @(s) subsref(strsplit(s.pn,'^'),struct('type','{}','subs',{{1}}));
   birth  = @(s) germanDate(s.birth);
-  Pp = fullfile(T,'tables'); mkdir(Pp);
+  Pp = fullfile(T,'studydir'); mkdir(Pp); job.dataset.studydir = {Pp};
 
   % (1) session rows (name, birth date, scan date) and subject rows (name):
   % the subject with one session, the subject with two sessions, an unknown
@@ -686,13 +696,13 @@ function R = testPhenotypic(E)
   end
   C2 = {'Name','Visit','Diagnosis'; [given(S(3)) ' ' family(S(3))],'','dx3'; [given(S(1)) ' ' family(S(1))],'','dx1'; ...
         'Erika Musterfrau','','dx0'; [family(S(1)) ' ' given(S(1))],'1','dx9'};
-  P1 = fullfile(Pp,'visits.csv'); P2 = fullfile(Pp,'diagnoses.tsv');
+  P1 = fullfile(Pp,'phenotype_visits.csv'); P2 = fullfile(Pp,'phenotype_diagnoses.tsv');
   cat_io_csv(P1,C1); cat_io_csv(P2,C2,'','',struct('delimiter','\t'));
-  job1 = job; job1.dataset.phenotypic = {P1; P2}; evalc('cat_io_dcm2bids(job1);');
+  evalc('cat_io_dcm2bids(job);');
   [V,ok1] = sessionValues(B,S,{'MMSE','participantGroup','age_user','Diagnosis'});
   exp1 = arrayfun(@(k) {sprintf('%d',20+k),sprintf('g%d',k),sprintf('%d',60+k)},1:numel(S),'UniformOutput',false);
-  st1 = reportStatus(fullfile(T,'study','catDCM2BIDSdb-tables','phenotypic_visits.csv'));
-  st2 = reportStatus(fullfile(T,'study','catDCM2BIDSdb-tables','phenotypic_diagnoses.csv'));
+  st1 = reportStatus(fullfile(T,'study','catDCM2BIDSdb-tables','phenotypic_phenotype_visits.csv'));
+  st2 = reportStatus(fullfile(T,'study','catDCM2BIDSdb-tables','phenotypic_phenotype_diagnoses.csv'));
   okv = ok1 && isequal(cellfun(@(v) v(1:3),V,'UniformOutput',false),exp1) && ...
     isequal(cellfun(@(v) v{4},V,'UniformOutput',false),{'dx9','dx1','dx3'});
   R(end+1) = struct('name','session-rows','ok',okv && all(startsWith(st1,'assigned (1 sessions)')), ...
@@ -701,12 +711,13 @@ function R = testPhenotypic(E)
     strcmp(st2{2},'assigned (2 sessions)') && strcmp(st2{3},'no session') && strcmp(st2{4},'assigned (1 sessions)'), ...
     'info',strjoin(st2,'; '));
 
-  % (2) key columns by number with other names (name, name, scan date as
-  % yyyymmdd): the data of the other tables are kept (database)
+  % (2) key columns of the sidecar (KeyColumns) with other names (name,
+  % name, scan date as yyyymmdd): the data of the other tables are kept
   C3 = {'A','B','C','score'};
   for k = 1:numel(S), C3(end+1,:) = {family(S(k)),given(S(k)),strrep(S(k).date,'-',''),sprintf('%d',k)}; end %#ok<AGROW>
-  P3 = fullfile(Pp,'scores.csv'); cat_io_csv(P3,C3);
-  job3 = job; job3.dataset.phenotypic = {P3}; job3.dataset.phenotypickeys = 1:3; evalc('cat_io_dcm2bids(job3);');
+  P3 = fullfile(Pp,'phenotype_scores.csv'); cat_io_csv(P3,C3);
+  cat_io_json(fullfile(Pp,'phenotype_scores.json'),struct('KeyColumns',[1 2 3]));
+  evalc('cat_io_dcm2bids(job);');
   V3 = sessionValues(B,S,{'score','MMSE'});
   R(end+1) = struct('name','keys-by-number','ok',isequal(cellfun(@(v) v{1},V3,'UniformOutput',false),arrayfun(@(k) sprintf('%d',k),1:numel(S),'UniformOutput',false)) && ...
     isequal(cellfun(@(v) v{2},V3,'UniformOutput',false),cellfun(@(e) e{1},exp1,'UniformOutput',false)), ...
@@ -721,12 +732,42 @@ function R = testPhenotypic(E)
 
   % (4) corrected table: new value of the first session
   C1{2,5} = '99'; cat_io_csv(P1,C1);
-  job4 = job; job4.dataset.phenotypic = {P1}; evalc('cat_io_dcm2bids(job4);');
+  evalc('cat_io_dcm2bids(job);');
   V4 = sessionValues(B,S,{'MMSE','Diagnosis','score'});
   R(end+1) = struct('name','corrected-table','ok',strcmp(V4{1}{1},'99') && isequal(cellfun(@(v) v{1},V4(2:end),'UniformOutput',false), ...
     cellfun(@(e) e{1},exp1(2:end),'UniformOutput',false)) && strcmp(V4{2}{2},'dx1') && strcmp(V4{3}{3},'3'), ...
     'info',sprintf('MMSE: %s, diagnoses and scores kept: %d',strjoin(cellfun(@(v) v{1},V4,'UniformOutput',false),' '), ...
     strcmp(V4{2}{2},'dx1') && strcmp(V4{3}{3},'3')));
+
+  % (5) sub-study JE7 (subdirectory with study.json, readme.txt, and table):
+  % the subject of the first session by name as JE7 (the "*" row without
+  % participant key is ignored), a newer version of the visits table (MMSE
+  % 77 of the first session), and the removed scores table; the studyName
+  % in the sessions files, the EthicsApprovals of the sub-study in the 
+  % dataset_description.json, and its section in the README.md
+  Pj = fullfile(Pp,'JE7'); mkdir(Pj);
+  cat_io_json(fullfile(Pp,'study.json'),struct('Name','Project','EthicsApprovals',{{'Project ethics'}}));
+  cat_io_json(fullfile(Pj,'study.json'),struct('Name','Study JE7','EthicsApprovals',{{'JE7 ethics'}}));
+  cat_io_dcm2bids_helper('writeText',fullfile(Pj,'readme.txt'),sprintf('# <Name>\n\nThe JE7 study.\n'));
+  cat_io_csv(fullfile(Pj,'phenotype.csv'),{'Vorname','Nachname','JE7score'; given(S(1)),family(S(1)),'7'; '*','*','0'});
+  C1{2,5} = '77'; cat_io_csv(fullfile(Pp,'phenotype_visits_20990101.csv'),C1);
+  delete(P3);
+  evalc('cat_io_dcm2bids(job);');
+  V5 = sessionValues(B,S,{'studyName','JE7score','MMSE','score'});
+  st5 = reportStatus(fullfile(T,'study','catDCM2BIDSdb-tables','phenotypic_JE7_phenotype.csv'));
+  Dd  = cat_io_json(fullfile(B,'dataset_description.json')); ea = {};
+  if isfield(Dd,'EthicsApprovals'), ea = cellstr(Dd.EthicsApprovals); end
+  rd  = fileread(fullfile(B,'README.md'));
+  ok5 = isequal(V5{1}(1:3),{'JE7','7','77'}) && strcmp(V5{2}{1},'JE7') && strcmp(V5{3}{1},'n/a') && ...
+    all(cellfun(@(v) strcmp(v{4},'n/a'),V5)) && isequal(ea(:)',{'Project ethics','JE7 ethics'}) && ...
+    contains(rd,'## Studies') && contains(rd,'### Study JE7 (studyName JE7)') && contains(rd,'The JE7 study.') && ...
+    numel(st5) == 2 && startsWith(st5{1},'assigned') && startsWith(st5{2},'ignored') && ...
+    ~exist(fullfile(T,'study','catDCM2BIDSdb-tables','phenotypic_phenotype_scores.csv'),'file') && ...
+    exist(fullfile(DB,'catDCM2BIDSstudy.json'),'file') > 0;
+  R(end+1) = struct('name','sub-study','ok',ok5,'info',sprintf(['studyName: %s, JE7score: %s, MMSE: %s, scores removed: %d, ' ...
+    'ethics: %s, README section: %d, rows: %s'],strjoin(cellfun(@(v) v{1},V5,'UniformOutput',false),' '), ...
+    strjoin(cellfun(@(v) v{2},V5,'UniformOutput',false),' '),strjoin(cellfun(@(v) v{3},V5,'UniformOutput',false),' '), ...
+    all(cellfun(@(v) strcmp(v{4},'n/a'),V5)),strjoin(ea,'; '),contains(rd,'### Study JE7'),strjoin(st5,'; ')));
 end
 % =========================================================================
 function t = germanDate(d)
@@ -991,11 +1032,11 @@ function R = testExport(E)
 
   % (8b) siteID of the site dictionary: site label with the siteID (e.g.
   % 07SI30T) in the subject labels and sessions files of the level 2
-  T7 = fullfile(E.Pout,'export7'); fresh(T7); mkdir(T7); 
-  Pd = fullfile(T7,'sites.json'); 
+  T7 = fullfile(E.Pout,'export7'); fresh(T7); mkdir(fullfile(T7,'studydir')); 
+  Pd = fullfile(T7,'studydir','sites.json'); 
   cat_io_json(Pd,struct('DeviceSerialNumber',char(J5.DeviceSerialNumber),'InstitutionAbbreviation','Tst','siteID','07')); 
   job7 = job5; job7.outdir = {T7}; job7.opts.dicomexport = 0; 
-  job7.dataset.Pprotocoldirs = {''}; job7.dataset.Pcenterdict = {Pd}; 
+  job7.dataset.Pprotocoldirs = {''}; job7.dataset.studydir = {fileparts(Pd)}; 
   evalc('cat_io_dcm2bids(job7);'); 
   sub7 = dir(fullfile(T7,'study','BIDS-anonymized','BIDS','sub-*')); sub7 = sub7([sub7.isdir]); site7 = '';
   if isscalar(sub7)

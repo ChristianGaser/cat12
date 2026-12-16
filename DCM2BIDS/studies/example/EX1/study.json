@@ -1,0 +1,10 @@
+{
+  "_Description": "Example sub-study EX1 of the example project: its non-empty fields replace the fields of the project study.json (e.g. in the participant report), and its Funding, EthicsApprovals, and ReferencesAndLinks are added to the dataset_description.json of BIDS datasets with sessions of EX1.",
+  "Name": "Example sub-study EX1",
+  "EthicsApprovals": [
+    "Ethics committee of the University Example, approval 2026-045"
+  ],
+  "ReferencesAndLinks": [
+    "https://www.uni-example.de/example-study/ex1"
+  ]
+}
