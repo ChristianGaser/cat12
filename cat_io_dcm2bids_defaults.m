@@ -20,23 +20,14 @@ function def = cat_io_dcm2bids_defaults
   def.nproc                 = 0;     % parallel background MATLAB processes for the subject packages (0 - none, i.e.
                                      % this process; each process needs about 4 GB RAM, see cat_io_dcm2bids_parallel)
 
-  % study setup: protocol directories (e.g. DCM2BIDS/protocols/DZPG3T), site
-  % dictionary, and the dataset description (dataset_description.json and
-  % README.md) and phenotypic data by the files of DCM2BIDS/studies (the
-  % empty template or a study, e.g. ADNI4), where scripts can still set the
-  % BIDS fields directly (e.g. def.dataset.Name), which replace the fields of
-  % the study JSON (see DCM2BIDS/readme.txt)
-  Pstudy                         = fullfile(fileparts(mfilename('fullpath')),'DCM2BIDS','studies');
-  def.dataset.Pprotocoldirs      = {};         % protocol directories (JSON files of the protocols, see cat_io_dcm2bids_protocols)
-  def.dataset.Pcenterdict        = {};         % site dictionary (JSON, template studies/template/sites.json, otherwise
-                                               % site labels by the scanner, see getSites in cat_io_dcm2bids_protocols)
-  def.dataset.study              = {fullfile(Pstudy,'template','study.json')};   % BIDS fields of dataset_description.json
-  def.dataset.README             = {fullfile(Pstudy,'template','readme.txt')};   % head of the README.md (<Name> is replaced)
-  def.dataset.phenotypic         = {};         % tables (CSV/TSV) with phenotypic data of the sessions (see
-                                               % cat_io_dcm2bids_phenotypic), exported to the sessions files
-  def.dataset.phenotypickeys     = [];         % key columns of the tables (numbers, empty: detected by their names)
-  def.dataset.phenotypicdict     = {fullfile(Pstudy,'phenotype_dictionary.json')}; % column names and value
-                                               % codes of the tables (e.g. gender -> sex, weiblich -> F)
+  % study setup: study directory with the files of the study (study.json, 
+  % readme.txt, phenotype*.csv|tsv, sites.json, colormap.json, logo.png,
+  % and sub-study directories, latest versions by the date <name>_yyyymmdd,
+  % see cat_io_dcm2bids_study, templates and examples in DCM2BIDS/studies),
+  % and the protocol directories (JSON files of the protocols, e.g.
+  % DCM2BIDS/protocols/DZPG3T, see cat_io_dcm2bids_protocols)
+  def.dataset.studydir           = {''};       % study directory ('' - standard description without tables)
+  def.dataset.Pprotocoldirs      = {};         % protocol directories ('' - all scans are exported)
 
   def.opts.gzipi            = 1;     % internal use of nii.gz (save disk space but maybe a bit slower)
   def.opts.gzipe            = 1;     % external use of nii.gz (save disk space but nonoptimal for SPM processing)
@@ -58,17 +49,18 @@ function def = cat_io_dcm2bids_defaults
                                      %     the BIDS output and for the T1w of other sessions, only for unique IDs)
                                      % (2) add the site, i.e. sub-SITE-PID
   def.opts.anonymize        = 1;     % anonymization (BIDS directory BIDS-<level> and DICOM export): 0 - no, 1 - pseudonymized 
-                                     % (site and PatientID, scan date, defaced anatomical scans), 2 - anonymized (site and
+                                     % (site and PatientID, time since the first session, defaced anatomical scans), 2 - anonymized (site and
                                      % number, time since the first session, shifted dates, defaced scans, see 
                                      % cat_io_dcm2bids_anonymize)
-  def.opts.sesunit          = 'w';   % unit of the session labels and dates of the anonymization level 2, i.e. the time 
+  def.opts.sesunit          = 'd';   % unit of the session labels and dates of the anonymization levels 1 and 2, i.e. the time 
                                      % since the first session of the subject (rounded): 'd' - days, 'w' - weeks, 
-                                     % 'm' - months, 'y' - years, e.g. ses-w0000 and ses-w0052 one year later
+                                     % 'm' - months, 'y' - years, e.g. ses-d00000 and ses-d00365 one year later
+                                     % (sessions with the same label get a letter, e.g. ses-d00000b)
 
   def.opts.agelimit         = [1 inf]; % age limit of the sessions in years ([min max], see ageLimit in cat_io_dcm2bids):
-                                     % sessions outside the limit or without age (e.g. age 0, the undefined age of
-                                     % many DICOMs) are not processed and are listed in the table excluded_sessions of
-                                     % catDCM2BIDSdb-tables, [-inf inf] keeps all sessions (also without age)
+                                     % sessions outside the limit are not processed and are listed in the table
+                                     % excluded_sessions of catDCM2BIDSdb-tables, sessions without age (also age <= 0,
+                                     % e.g. the undefined age 0 of many DICOMs) are kept, [-inf inf] keeps all sessions
 
   def.opts.dicomexport      = 0;    % anonymized DICOM export of the imported scans (cleaned headers, defaced images,
                                      % birth date by opts.anonymize, see cat_io_dcm2bids_export): 0 - no, 1 - scans with
@@ -83,7 +75,11 @@ function def = cat_io_dcm2bids_defaults
   def.opts.reportxlsx       = 'fixed'; % Excel file of the report tables with colored ratings (<BIDSdir>-report/
                                      % report_<BIDSsubdir>.xlsx, see cat_io_dcm2bids_report): 'fixed' - cell colors
                                      % (as the report figure), 'scale' - color scale (conditional formatting, e.g. of
-                                     % Google Sheets), 'none' - no Excel file
+                                     % Google Sheets), 'none' - no Excel file (also of the public overview
+                                     % overview_<BIDSsubdir>.xlsx)
+  def.opts.sessionorder     = 2;     % order of the columns of the scan types of the session table (see 
+                                     % cat_io_dcm2bids_report): 1 - by scan type (T1w_n, T1w_SQR, T1w_PFR, T2w_n, ...),
+                                     % 2 - by measure (scans, T1w_n, T2w_n, ..., PFR, T1w_PFR, ..., SQR, T1w_SQR, ...)
   def.opts.scantypes        = {'anat/T1w','anat/T2w','dwi/dwi','func/bold'}; % typical scan types (datatype/
                                      % suffix) for the counts of the site table and the columns of the session
                                      % table (see cat_io_dcm2bids_tables and cat_io_dcm2bids_report)
@@ -132,6 +128,9 @@ function def = cat_io_dcm2bids_defaults
   def.opts.surf.res         = 0.8;   % resolution of the thickness estimation in mm (0.8 about 2 times faster than 0.5 as
                                      % CAT with the offset of the resolution corrected, 1.0 shifts the surface to the WM)
   def.opts.surf.reduce      = 32000; % vertices of the saved surfaces (e.g. for the rendering)
+  def.opts.surf.thickcorr   = 'v4';  % thickness correction: 'v4' - offset of the resolution (2026-11, see thicknessOffset in
+                                     % cat_io_dcm2bids_pp_surf), [a b] - linear a + b * PBT thickness ([0 1] = uncorrected)
+  def.opts.surf.boundary    = 0;     % position and intensity values of the white/central/pial surface in the JSON
   % == other options ==
   def.opts.ignoreScouts     = 1;     % remove localizer/scouts ASAP (also derived images except the MP2RAGE uniform 
                                      % image and T1 map, and 2D images, see ignoredDerived in cat_io_dcm2bids_db)
@@ -248,8 +247,9 @@ function def = cat_io_dcm2bids_defaults
                                        % ('' - catDCM2BIDSdb of the output directory)
 
   % report figure of each BIDS directory (see cat_io_dcm2bids_reportfig): A4
-  % overview page and one page per site (for several sites) with diagrams 
-  % of the report tables in <BIDSdir>-report/report_<BIDSsubdir>_<design>.pdf
+  % overview page with diagrams of the report tables in <BIDSdir>-report/
+  % report_<BIDSsubdir>_<design>.pdf, and one page per site (for several 
+  % sites) and per study in report_<BIDSsubdir>-sites|studies_<design>.pdf
   def.opts.reportfig.run       = 1;            % create the report figure
   def.opts.reportfig.design    = {'study'};    % designs (one PDF each): 'study' - colormap.json of the study 
                                               % directory (of the study JSON, e.g. DCM2BIDS/studies/DZPG) or CAT_bright

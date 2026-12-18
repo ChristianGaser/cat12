@@ -24,7 +24,8 @@ function varargout = cat_io_dcm2bids_pp_surf(action,varargin)
 %        as in CAT, by the medians of the tissues of the label map) at the
 %        vertices with the folding correction of CAT (Demirci et al. 2025,
 %        CAT_SurfCorrectThicknessFolding) and the thickness offset of the
-%        PBT resolution (see thicknessOffset), the area of the vertices, and
+%        PBT resolution (see thicknessOffset; opts.surf.thickcorr 'v4', or
+%        a linear correction [a b]), the area of the vertices, and
 %        the GM region of the vertices (without the vertices of the medial
 %        wall, i.e. of the filled structures or without thickness)
 %    (5) absolute mean curvature (CAT_DumpCurv, in degrees, averaged over 
@@ -35,7 +36,9 @@ function varargout = cat_io_dcm2bids_pp_surf(action,varargin)
 %        of lotter2025): mean thickness, intensity, curvature, and depth,
 %        area (sum), and number of vertices, and the global values of each
 %        hemisphere (with the number of topology defects of its surface,
-%        see topologyDefects)
+%        see topologyDefects), optionally (opts.surf.boundary 1) with the
+%        position and intensity values of the white, central, and pial
+%        surface (see boundaryValues)
 %    (7) surfaces of both hemispheres reduced to opts.surf.reduce vertices
 %        (e.g. 32k, CAT_SurfReduce) with the values of the nearest vertex 
 %        (columns of the cdata: thickness, intensity, curvature, depth, and
@@ -154,6 +157,40 @@ function o = thicknessOffset(res)
   o = interp1([0.5 0.8 1.0],[-0.04 0.12 0.17],min(1,max(0.5,res)));
 end
 % =========================================================================
+function B = boundaryValues(Pcs,th,c,Ppp,Ymn,V,Pbase)
+%boundaryValues. Position map (Ppp, WM 1, CSF 0) and intensity (Ymn, CSF
+%  1/3, GM 2/3, WM 1) of the white, central, and pial surface (central 
+%  surface Pcs -/+ half of the thickness th of its vertices, i.e. of the
+%  measured thickness, CAT_Central2Pial) as mean and SD over the cortical
+%  vertices c (temporary files Pbase.*), for the evaluation of the
+%  surface position and thickness: ideal is a position close to (but
+%  below) 1 for the white and above 0 for the pial surface, and an 
+%  intensity of 5/6 (between GM and WM) for the white and 3/6 (between
+%  CSF and GM, not fully reachable by the sulcal blurring) for the pial
+%  surface.  The outliers are the fractions of the vertices that are closer
+%  to the target of the other boundary (position 0.5, intensity 2/3), e.g.
+%  by shortcuts of the surface (removed gyri or sulci).  An orientation, 
+%  not an exact measure (interpolation of the limited position map).
+  Vpp = spm_vol(Ppp); cat_io_FreeSurfer('write_surf_data',[Pbase '.bthick'],max(0,th));
+  B = struct();
+  for b = {'white',-0.5; 'central',0; 'pial',0.5}'
+    if b{2} == 0, S = loadSurf(Pcs);
+    else
+      Ps = [Pbase '.' b{1} '.gii'];
+      cat_system(sprintf('CAT_Central2Pial "%s" "%s" "%s" %g',Pcs,[Pbase '.bthick'],Ps,b{2}),0); S = loadSurf(Ps);
+    end
+    X  = [S.vertices'; ones(1,size(S.vertices,1))];
+    Xi = Vpp.mat \ X; pp = spm_sample_vol(Vpp,Xi(1,:),Xi(2,:),Xi(3,:),1)';
+    Xv = V.mat \ X;   in = spm_sample_vol(Ymn,Xv(1,:),Xv(2,:),Xv(3,:),1)';
+    B.([b{1} '_position'])     = mean(pp(c)); B.([b{1} '_position_sd'])  = std(pp(c));
+    B.([b{1} '_intensity'])    = mean(in(c)); B.([b{1} '_intensity_sd']) = std(in(c));
+    if b{2} ~= 0 % fraction of vertices closer to the other boundary (position 0.5, intensity 2/3)
+      B.([b{1} '_outliers_position'])  = mean(sign(b{2}) * (pp(c) - 0.5) > 0);
+      B.([b{1} '_outliers_intensity']) = mean(sign(b{2}) * (in(c) - 2/3) > 0);
+    end
+  end
+end
+% =========================================================================
 function J = processScan(A,opts,Pjson,Pwork)
 %processScan. Surface values of the segmentation A (see sessionAnat in
 %  cat_io_dcm2bids_pp_anat) as JSON structure (see the help of this file)
@@ -209,14 +246,17 @@ function J = processScan(A,opts,Pjson,Pwork)
     nf(si) = size(CS.faces,1); dt(3) = dt(3) + toc(t); t = tic;
 
     % (4) values of the vertices with the folding correction of the
-    % thickness and intensity
+    % thickness and intensity, and the thickness correction (opts.surf.
+    % thickcorr: 'v4' - offset of the PBT resolution, [a b] - a + b * th)
     X   = [CS.vertices'; ones(1,size(CS.vertices,1))];
     Xi  = Mi \ X; th  = spm_sample_vol(Yth,Xi(1,:),Xi(2,:),Xi(3,:),1)'; clear Yth
     Xv  = V.mat \ X; in = spm_sample_vol(Ymn,Xv(1,:),Xv(2,:),Xv(3,:),1)';
     lab = spm_sample_vol(single(M.gm),Xv(1,:),Xv(2,:),Xv(3,:),0)';
     lab(spm_sample_vol(Ywall,Xv(1,:),Xv(2,:),Xv(3,:),0)' > 0 | th < 0.1) = 0; % (medial wall)
     th  = foldingCorrection(Pcs,th,1,cat_get_defaults('extopts.thick_limit'),fullfile(Pwork,[side{si} '.thickness']));
-    th(th > 0) = th(th > 0) + thicknessOffset(res);
+    tc  = 'v4'; if isfield(opts.surf,'thickcorr'), tc = opts.surf.thickcorr; end
+    if ischar(tc), tc = [thicknessOffset(res) 1]; end
+    th(th > 0) = tc(1) + tc(2) * th(th > 0);
     in  = foldingCorrection(Pcs,in,0,10,fullfile(Pwork,[side{si} '.intensity']));
     va  = vertexArea(CS);
 
@@ -230,6 +270,9 @@ function J = processScan(A,opts,Pjson,Pwork)
     c = ismember(lab,cortex);
     G.(side{si}) = struct('thickness',mean(th(c)),'intensity',mean(in(c)),'curvature',mean(cu(c)),'depth',mean(sd(c)), ...
       'area',sum(va(c)),'area_surface',sum(va),'vertices',nnz(c),'faces',nf(si),'defects',topologyDefects(CS));
+    if isfield(opts.surf,'boundary') && opts.surf.boundary
+      G.(side{si}).boundary = boundaryValues(Pcs,th,c,Ppp,Ymn,V,fullfile(Pwork,side{si}));
+    end
     for ri = find(ismember(T.id,cortex) & startsWith(T.key,side{si}(1)))'
       v = lab == T.id(ri);
       if any(v)
@@ -250,6 +293,7 @@ function J = processScan(A,opts,Pjson,Pwork)
   J.method = struct('version',surfVersion,'resolution',res,'reduction',opts.surf.reduction,'faces',nf,'reducepatch',rp, ...
     'surface','marching cubes of the PBT position map without topology correction (CAT_VolMarchingCubes -fast, CAT_SurfReduce)', ...
     'thickness','projection-based thickness (cat_vol_pbtsimpleCS4) at the central surface','thickness_offset',thicknessOffset(res), ...
+    'thickness_correction',tc, ...
     'intensity','bias-corrected T1w scaled to CSF 1/3, GM 2/3, and WM 1 at the central surface', ...
     'folding_correction','CAT_SurfCorrectThicknessFolding (Demirci et al. 2025; thickness slope 1, intensity slope 0)', ...
     'curvature',sprintf('absolute mean curvature in degrees (averaged over 3 mm and smoothed with %g mm FWHM, CAT_DumpCurv)',curvatureFWHM), ...
