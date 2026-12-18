@@ -9,7 +9,7 @@ function varargout = cat_io_dcm2bids_anonymize(action,varargin)
 %  changed. The BIDS export uses the site and number as subject label (e.g.
 %  sub-07SI30T00001) and the time since the first session in the unit 
 %  opts.sesunit (d-days, w-weeks, m-months, y-years) as session label 
-%  (e.g. ses-w0000 and ses-w0052 one year later, see session). The DICOM
+%  (e.g. ses-d00000 and ses-d00365 one year later, see session). The DICOM
 %  export uses the subject label as PatientID and PatientName, shifts the 
 %  dates of a session to the date of its label (1900-01-01 plus the time
 %  since the first session, i.e. with the resolution of the unit) and its
@@ -124,8 +124,9 @@ function [label,offset] = session(date,offset,unit)
 %  date offset of the subject (days, its first session at 1900-01-01, 0 for
 %  shifted dates, e.g. of an anonymized DICOM export): the time since the 
 %  first session in the unit (d-days, w-weeks, m-months, y-years, rounded)
-%  with four digits, e.g. w0000 and w0052 one year later (n for sessions
-%  before the first session, e.g. wn0002), and the date offset of the 
+%  with five digits for days and four digits for the other units, e.g.
+%  d00000 and d00365 one year later or w0000 and w0052 (n for sessions
+%  before the first session, e.g. dn00014), and the date offset of the 
 %  session that shifts its date to the date of the label (1900-01-01 plus
 %  the time of the label, e.g. 1901-01-01 for y0001). 
   len = struct('d',1,'w',7,'m',365.25/12,'y',365.25);
@@ -134,7 +135,8 @@ function [label,offset] = session(date,offset,unit)
   end
   d0 = datetime(1900,1,1); d = datetime(date(1:8),'InputFormat','yyyyMMdd');
   n  = round(days(d + days(offset) - d0) / len.(unit));
-  if n < 0, label = sprintf('%sn%04d',unit,-n); else, label = sprintf('%s%04d',unit,n); end
+  nd = 4 + strcmp(unit,'d'); % (5 digits for days, i.e. up to 273 years)
+  if n < 0, label = sprintf('%sn%0*d',unit,nd,-n); else, label = sprintf('%s%0*d',unit,nd,n); end
   switch unit
     case 'd', dq = d0 + days(n);
     case 'w', dq = d0 + days(7 * n);
@@ -149,8 +151,8 @@ function t = acqTime(stamp,offset,unit,level)
 %  file) by its study date and time stamp (yyyymmddHHMMSS) for the 
 %  anonymization level (default 2): 
 %    0 - the date and time of the study (e.g. 2025-03-10T11:50:05)
-%    1 - the date and the full hour (rounded down, i.e. 10:00 for 10:00 to 
-%        10:59, e.g. 2025-03-10T11:00:00)
+%    1 - the date of the session label (as 2) and the full hour (rounded
+%        down, i.e. 10:00 for 10:00 to 10:59, e.g. 1900-12-31T11:00:00)
 %    2 - the date of the session label (1900-01-01 plus the time since the 
 %        first session in the unit with the date offset of the subject, see
 %        session) and the center of the 3-hour interval of the time of the 
@@ -168,7 +170,7 @@ function t = acqTime(stamp,offset,unit,level)
     if ~(isfinite(tod) && tod >= 0 && tod < 86400), return; end
     switch level
       case 0, s = tod;
-      case 1, s = 3600 * floor(tod / 3600);
+      case 1, [~,so] = session(stamp(1:8),offset,unit); d = d + days(so); s = 3600 * floor(tod / 3600);
       otherwise
         [~,so] = session(stamp(1:8),offset,unit); d = d + days(so); s = dayInterval(tod);
     end

@@ -49,7 +49,7 @@ function R = processScans(C,Psnr,convmsg)
 
   %% basic initialization that might have to be extended
   Vjson = cell(1,numel(Psnr)); sci = 0;
-  sub = Vjson; ses = Vjson; datatype = Vjson; pro = Vjson; acq = Vjson; acqtime = Vjson; 
+  sub = Vjson; ses = Vjson; datatype = Vjson; pro = Vjson; acq = Vjson; acqtime = Vjson; acqdate = Vjson; 
   sn = Vjson; task = Vjson; suffix = Vjson; site = Vjson; scankey = Vjson; scanid = Vjson;
   ent = Vjson; lab = Vjson; acqsn = Vjson; acqnr = Vjson; rec = Vjson; % records of the tables of the database
   Panon = Vjson; Pdbdir = Vjson; Pdbjson = Vjson; pstatus = Vjson;
@@ -66,7 +66,7 @@ function R = processScans(C,Psnr,convmsg)
   % the rows of the sessions files (T, written once per subject)
   E = struct('role',{},'sesid',{},'Pdbnii',{},'Vjson',{},'datatype',{},'suffix',{},'BIDSpathd',{}, ...
     'BIDSfile',{},'Pdbdirpath',{},'sub',{},'ses',{},'Pprot',{},'BIDSsub',{});
-  T = struct('Vjson',{},'sub',{},'ses',{},'BIDSsubdir',{},'SOR',{},'site',{},'extra',{},'acqtime',{});
+  T = struct('Vjson',{},'sub',{},'ses',{},'BIDSsubdir',{},'SOR',{},'site',{},'extra',{},'acqtime',{},'acqdate',{});
   qrec      = {}; % sessions with left-right mirrored scans (see quarantineSession)
   if isfield(C,'quarantine'), qpass = C.quarantine; else, qpass = {}; end % (sessions passed by the user)
   QM = struct('NSR',[],'ISR',[],'RES',[],'BSM',[],'WSM',[],'vx_vol',[],'SQR',[]); 
@@ -272,10 +272,14 @@ function R = processScans(C,Psnr,convmsg)
       % with it (e.g. of an anonymized DICOM export, i.e. the same label)
       bs = job.opts.BIDSsep; dayoffset = 0; 
       if job.opts.anonymize > 1 % number and date offset of the subject (anonymized)
-        [~,dbsub] = fileparts(fileparts(fileparts(Pdirfi))); 
+        dbsub = spm_file(fileparts(fileparts(Pdirfi)),'filename'); % (name with dots, e.g. sub-<serial>-<date>.<UID>)
         [NPID,dayoffset] = cat_io_dcm2bids_anonymize('subject',anon,dbsub); 
       else
         NPID = strrep(cat_io_dcm2bids_bids('bidsLabel',Vjson{sci}.PatientID),'_',''); 
+        if job.opts.anonymize > 0 % date offset of the subject (pseudonymized: session labels of the time since the first session)
+          dbsub = spm_file(fileparts(fileparts(Pdirfi)),'filename'); 
+          [~,dayoffset] = cat_io_dcm2bids_anonymize('subject',anon,dbsub); 
+        end
       end
       sitelab = cat_io_dcm2bids_bids('bidsLabel',site{sci}); 
       switch job.opts.subIDform
@@ -289,11 +293,16 @@ function R = processScans(C,Psnr,convmsg)
       sub{sci} = ['sub-' strjoin([pre {NPID}],bs)]; %#ok<*SAGROW>
       
       % session and its acquisition time of the sessions file (by the 
-      % anonymization level: date and time, date and full hour, or date of
-      % the session label and the 3-hour interval of the time of the day, 
-      % see acqTime in cat_io_dcm2bids_anonymize)
+      % anonymization level: date and time, date of the session label and
+      % the full hour, or date of the session label and the 3-hour interval
+      % of the time of the day, see acqTime in cat_io_dcm2bids_anonymize),
+      % and the scan date (yyyy-mm-dd, only for the private sessions files)
       ses{sci}     = cat_io_dcm2bids_bids('sessionLabel',fileparts(Pdirfi),fnameparts{3},job.opts,dayoffset); 
       acqtime{sci} = cat_io_dcm2bids_anonymize('acqTime',fnameparts{3},dayoffset,job.opts.sesunit,job.opts.anonymize); 
+      acqdate{sci} = 'n/a'; 
+      if ~isempty(regexp(fnameparts{3},'^(19[5-9]|2\d\d)\d(0[1-9]|1[0-2])\d\d','once')) % (valid years, not shifted)
+        acqdate{sci} = sprintf('%s-%s-%s',fnameparts{3}(1:4),fnameparts{3}(5:6),fnameparts{3}(7:8)); 
+      end
 
       if job.opts.output == 0 % only the tables of the database
         [datatype{sci},suffix{sci},ent{sci}] = scanType(pname,Vjson{sci},Isrc,isbids); 
@@ -693,7 +702,7 @@ function R = processScans(C,Psnr,convmsg)
         if isempty(bsd{1}), continue; end % (quarantine)
         id = sesids(find(strcmp(BIDSsub(sesids),bsd{1}),1,'last')); 
         T(end+1) = struct('Vjson',Vjson{id},'sub',sub{id},'ses',ses{id},'BIDSsubdir',bsd{1},'SOR',SOR,'site',site{id}, ...
-          'extra',cat_io_dcm2bids_phenotypic('sessionData',fileparts(Pdbdirpath{id})),'acqtime',acqtime{id}); %#ok<AGROW>
+          'extra',cat_io_dcm2bids_phenotypic('sessionData',fileparts(Pdbdirpath{id})),'acqtime',acqtime{id},'acqdate',acqdate{id}); %#ok<AGROW>
       end
       cat_io_dcm2bids_helper('workClear'); % (unzipped images of the session)
       tpp = tpp + toc(tpps); 
@@ -828,6 +837,9 @@ function tpp = subjectStep(C,D)
   for ti = 1:numel(T)
     cat_io_dcm2bids_bids('writeSubjectTSV',T(ti).Vjson,T(ti).sub,T(ti).ses,C.Poutdir,T(ti).BIDSsubdir, ...
       job.opts.anonymize,T(ti).SOR,T(ti).site,T(ti).extra,T(ti).acqtime); 
+    if job.opts.anonymize > 0 % (scan date of the coded session labels in the private directory)
+      cat_io_dcm2bids_bids('writePrivateSession',C.Poutdir,T(ti).BIDSsubdir,T(ti).sub,T(ti).ses,T(ti).acqdate); 
+    end
   end
   tpp = toc(tpp); 
 end

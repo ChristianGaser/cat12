@@ -40,12 +40,13 @@ function varargout = cat_io_dcm2bids_bids(action,varargin)
 %    cat_io_dcm2bids_bids('writeProtocols',Pbids,Pp,Ptbldir[,level])
 %    cat_io_dcm2bids_bids('gzipunzipOutputdata',Poutdir,opts)
 %    ver = cat_io_dcm2bids_bids('namingVersion')
+%    cat_io_dcm2bids_bids('writePrivateSession',Poutdir,BIDSsubdir,sub,ses,date)
 %
 %  See also cat_io_dcm2bids.
 
   switch action
     case {'bidsLabel','sessionLabel','setupDatatype','setupSuffix','entityString','setupTask','BIDSoutputs', ...
-          'getBIDSoutputs','remapIntendedFor','writeSubjectTSV', ...
+          'getBIDSoutputs','remapIntendedFor','writeSubjectTSV','writePrivateSession', ...
           'writeParticipantTSV','writePrivateTSV','removeSession','removeParticipants','getBIDSsources', ...
           'writeDatasetFiles','checkStudy','writeProtocols','gzipunzipOutputdata','namingVersion'}
       [varargout{1:nargout}] = feval(action,varargin{:});
@@ -65,7 +66,10 @@ function ver = namingVersion
 %    2 .. image component of the ImageType as one entry (e.g. M and the 
 %         MAGNITUDE of dcm2niix 2026), i.e. conform instead of semiconform
 %         scans (see normalizeFields in cat_io_dcm2bids_protocols)
-  ver = 2; 
+%    3 .. pseudonymized session labels (opts.anonymize = 1) with the time
+%         since the first session of the subject (e.g. ses-d00000) instead
+%         of the scan date (see sessionLabel)
+  ver = 3; 
 end
 % =========================================================================
 function label = bidsLabel(str,camelCase)
@@ -107,14 +111,15 @@ function ses = sessionLabel(Pdbses,stamp,opts,offset)
 %sessionLabel. BIDS session label of the database session directory Pdbses
 %  (ses-<StudyID>-<yyyymmdd>) with the study date and time stamp of its
 %  files (yyyymmddHHMMSS): the label of a session without date or time 
-%  (e.g. BIDS input), the date and time (opts.anonymize = 0), the date (1),
-%  or the time since the first session of the subject (2, with the date 
-%  offset of the subject, see session in cat_io_dcm2bids_anonymize, also 
-%  for imports of anonymized data with dates from 1850 to 1949, invalid 
-%  dates as date), and NA for a time without date (opts.anonymize > 0). 
-%  Studies of a subject with the same label (e.g. two sessions of a day 
-%  for opts.anonymize = 1 or of a week for 2) get a letter (b, c, ...) in
-%  the order of their date, StudyID, and time.
+%  (e.g. BIDS input), the date and time (opts.anonymize = 0), or the time
+%  since the first session of the subject (1 and 2, with the date offset 
+%  of the subject, see session in cat_io_dcm2bids_anonymize, also for
+%  imports of anonymized data with dates from 1850 to 1949, invalid dates
+%  as date; the scan dates of level 1 are in the private sessions files,
+%  see writePrivateSession), and NA for a time without date (opts.anonymize
+%  > 0). Studies of a subject with the same label (e.g. two sessions of a
+%  day) get a letter (b, c, ...) in the order of their date, StudyID, and
+%  time.
   isdate = ~isempty(regexp(stamp,'^[0-9]{8}','once'));
   if ~isdate && isempty(regexp(stamp,'^[0-9]{1,7}$','once')) % no date or time (e.g. BIDS input)
     ses = ['ses-' bidsLabel(stamp)]; return
@@ -127,10 +132,8 @@ function ses = sessionLabel(Pdbses,stamp,opts,offset)
   end
   if ~isdate
     label = @(t) 'NA'; % no date (and no time of the day)
-  elseif opts.anonymize > 1 || shifted
-    label = @(t) timeLabel(t(1:8),offset * (opts.anonymize > 1),opts.sesunit);
-  else
-    label = @(t) t(1:8); % date (opts.anonymize = 1)
+  else % time since the first session of the subject (opts.anonymize > 0)
+    label = @(t) timeLabel(t(1:8),offset * (opts.anonymize > 0),opts.sesunit);
   end
   ses = ['ses-' label(stamp)];
 
@@ -629,6 +632,26 @@ function writeSubjectTSV(Vjson,sub,ses,Poutdir,BIDSsubdir,anon,SOR,site,extra,ac
   cat_io_csv(Psubject,Tsubject,'','',struct('delimiter','\t','format','%g'));
 end
 % =========================================================================
+function writePrivateSession(Poutdir,BIDSsubdir,sub,ses,date)
+%writePrivateSession. Scan date (yyyy-mm-dd, n/a if unknown) of the session
+%  ses of the subject sub in the private directory of the BIDS directory 
+%  BIDSsubdir (<BIDSdir>-private/.../<sub>/<sub>_sessions.tsv, i.e. one file
+%  per subject as the BIDS sessions files) for the coded session labels of
+%  the anonymization level 1 (e.g. the sessions per month of the report 
+%  figure, see cat_io_dcm2bids_reportfig). Other rows are kept.
+  P = fullfile(Poutdir,regexprep(BIDSsubdir,'^([^/\\]+)','$1-private'),sub,sprintf('%s_sessions.tsv',sub));
+  T = {'session_id','scan_date'};
+  if exist(P,'file')
+    T = cat_io_csv(P,'','',struct('delimiter','\t','convert2double',0));
+    T = T([true; ~strcmp(T(2:end,1),ses)],:);
+  elseif ~exist(fileparts(P),'dir')
+    mkdir(fileparts(P));
+  end
+  T(end+1,:) = {ses, date};
+  [~,so] = sort(T(2:end,1)); T(2:end,:) = T(so+1,:);
+  cat_io_csv(P,T,'','',struct('delimiter','\t'));
+end
+% =========================================================================
 function writeParticipantTSV(P,Pparticipants,anon)
 % Create participant file (eg. OpenNeuro) with sex and age (sex first as it
 % is more robust, the session-specific age is in the subject files) and 
@@ -729,12 +752,15 @@ function removed = removeSession(Poutdir,BIDSsubdir,sub,ses)
   D = dir(fullfile(Poutdir,regexprep(BIDSsubdir,'^([^/\\]+)','$1-private'),'participantsreports','**', ...
     [sub '_' ses '_*.pdf']));
   for di = 1:numel(D), delete(fullfile(D(di).folder,D(di).name)); end
-  Psessions = fullfile(Pbids,sub,sprintf('%s_sessions.tsv',sub));
-  if exist(Psessions,'file')
-    T = cat_io_csv(Psessions,'','',struct('delimiter','\t','convert2double',-1));
-    T = T([true; ~strcmp(T(2:end,1),ses)],:);
-    if size(T,1) > 1, cat_io_csv(Psessions,T,'','',struct('delimiter','\t','format','%g')); else, delete(Psessions); end
+  Ppriv = fullfile(Poutdir,regexprep(BIDSsubdir,'^([^/\\]+)','$1-private'),sub,sprintf('%s_sessions.tsv',sub)); % (scan dates, see writePrivateSession)
+  for Psessions = {fullfile(Pbids,sub,sprintf('%s_sessions.tsv',sub)), Ppriv}
+    if exist(Psessions{1},'file')
+      T = cat_io_csv(Psessions{1},'','',struct('delimiter','\t','convert2double',-1));
+      T = T([true; ~strcmp(T(2:end,1),ses)],:);
+      if size(T,1) > 1, cat_io_csv(Psessions{1},T,'','',struct('delimiter','\t','format','%g')); else, delete(Psessions{1}); end
+    end
   end
+  if exist(fileparts(Ppriv),'dir') && numel(dir(fileparts(Ppriv))) <= 2, rmdir(fileparts(Ppriv)); end
   for P = {fullfile(Pbids,sub), fullfile(Pder,sub)} % (empty subject directories)
     D = dir(P{1});
     if exist(P{1},'dir') && all(ismember({D.name},{'.','..','.DS_Store'})), rmdir(P{1},'s'); end
@@ -889,6 +915,7 @@ function S = studyDescription(St,names)
 %  with the list fields of its sub-studies names (default none).
   if ~exist('names','var'), names = {}; end
   S = cat_io_dcm2bids_study('description',St,names);
+  S = rmfield(S,intersect(fieldnames(S),{'Contact'})); % (CAT field: study_info of the report, see cat_io_dcm2bids_report)
 
   % only non-empty fields (texts, lists of texts, and other values), where
   % the BIDS lists are also lists for a single text
@@ -917,7 +944,7 @@ function checkStudy(St)
   for pi = 1:numel(P)
     S = studyDescription(struct('study',P{pi},'substudies',struct('name',{},'study',{})));
     Pstudy = strrep(regexprep(P{pi},['^' regexptranslate('escape',[St.dir filesep])],''),'\','/');
-    for f = setdiff(fieldnames(S),bids)'
+    for f = reshape(setdiff(fieldnames(S),bids),1,[]) % (no loop for an empty result, e.g. 1x0 of one field)
       sim = bids(strcmpi(bids,[f{1} 's']) | strcmpi(strcat(bids,'s'),f{1}) | strncmpi(bids,f{1},max(4,numel(f{1}) - 2)));
       if isempty(sim), hint = ''; else, hint = sprintf(' (%s?)',strjoin(sim,', ')); end
       cat_io_cprintf('warn','  Study JSON %s: "%s" is no BIDS field of the dataset_description.json%s.\n',Pstudy,f{1},hint);

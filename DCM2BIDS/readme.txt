@@ -125,7 +125,9 @@ the study, which are found automatically by their names:
 
   study.json      dataset_description.json of the BIDS dataset (Name, License,
                   Authors, Acknowledgements, HowToAcknowledge, Funding,
-                  EthicsApprovals, ReferencesAndLinks, DatasetDOI); empty
+                  EthicsApprovals, ReferencesAndLinks, DatasetDOI) and the
+                  Contact of the study (e.g. name and e-mail, only in the
+                  study_info sheet of the report Excel file); empty
                   fields are not written, an empty Name is replaced by the
                   database directory, and BIDSVersion, DatasetType, and
                   GeneratedBy are set automatically; the License is an SPDX

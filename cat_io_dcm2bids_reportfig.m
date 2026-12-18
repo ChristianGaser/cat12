@@ -16,7 +16,9 @@ function varargout = cat_io_dcm2bids_reportfig(action,varargin)
 %                  SOR, phase-encoding reversal rating PRR, scan quality
 %                  rating SQR)
 %    data          sessions per month (by site, from the date of the session
-%                  label, i.e. not for coded session labels of anonymize > 1)
+%                  label, for the coded labels of the pseudonymization level
+%                  opts.anonymize = 1 from the scan dates of the private 
+%                  sessions files, not for the anonymization level 2)
 %                  and the site table (sites as columns, numbers as blue
 %                  boxes, ratings in the colors of the marks)
 %    sample        age/sex table with pictograms (numbers as blue boxes, the
@@ -36,9 +38,10 @@ function varargout = cat_io_dcm2bids_reportfig(action,varargin)
 %                  age and sex for at least 10 sessions) of the mwc1 maps,
 %                  the normalized FA maps, and the connectivity matrices by
 %                  the quality rating of their scans (points by site)
-%    QC            session ratings (in the order of the header, points by
-%                  site; for one site the ratings of all scans with the
-%                  protocol status of each scan as PCP, points by datatype)
+%    QC            session ratings (in the order of the header, marks 0 to
+%                  11, points by site; for one site the ratings of all
+%                  scans with the protocol status of each scan as PCP,
+%                  points by datatype)
 %                  and image quality SQR of the best scan of each scan type
 %                  as box plots (marks 0.5 to 6.5 with their colors in the
 %                  background, worse ratings are clipped as in the CAT
@@ -46,8 +49,12 @@ function varargout = cat_io_dcm2bids_reportfig(action,varargin)
 %                  sessions
 %  The values are given in or next to the diagrams. The pages are saved for
 %  each design of opts.reportfig.design (one or several, by default the 
-%  study design, see reportDesigns) as
-%    <outdir>/<subdir>/<BIDSdir>-report/report_<BIDSsubdir>_<design>.pdf
+%  study design, see reportDesigns) in <outdir>/<subdir>/<BIDSdir>-report/
+%    report_<BIDSsubdir>_<design>.pdf          overview page
+%    report_<BIDSsubdir>-sites_<design>.pdf    one page per site
+%    report_<BIDSsubdir>-studies_<design>.pdf  one page per study (studyName
+%                                              of the phenotypic tables, with
+%                                              the study table)
 %  and the overview of the first design is shown in the SPM Graphics window
 %  in interactive sessions. The statistics are columns of the session table
 %  (see cat_io_dcm2bids_stats).
@@ -96,38 +103,58 @@ function Ppdf = writeReportFigure(Poutdir,job)
   S    = readTable(fullfile(Ptab,['scans.' fmt]));
   E    = readTable(fullfile(Ptab,['sessions.' fmt]));
   Q    = readTable(fullfile(Ptab,['project.' fmt]));
+  Qs   = readTable(fullfile(Ptab,['studies.' fmt])); % (only with studies)
   [designs,dnames] = reportDesigns(job);
   Ppdf = strcat(fullfile(Prep,['report_' job.BIDSsubdir '_']),dnames,'.pdf');
   if isempty(E), Ppdf = {}; return; end % (the PDFs of former runs are kept without tables)
-  Pold = [dir(fullfile(Prep,['report_' job.BIDSsubdir '.pdf'])); ... % (all designs of former runs)
-    dir(fullfile(Prep,['report_' job.BIDSsubdir '_*.pdf']))];
+  Pold = [dir(fullfile(Prep,['report_' job.BIDSsubdir '.pdf'])); ... % (all designs and parts of former runs)
+    dir(fullfile(Prep,['report_' job.BIDSsubdir '_*.pdf'])); dir(fullfile(Prep,['report_' job.BIDSsubdir '-sites_*.pdf'])); ...
+    dir(fullfile(Prep,['report_' job.BIDSsubdir '-studies_*.pdf']))];
   for oi = 1:numel(Pold), delete(fullfile(Pold(oi).folder,Pold(oi).name)); end
+  studies = cellfun(@(s) strtrim(strsplit(s,';')),textCol(E,'study'),'UniformOutput',false);
+  studies = unique([studies{:}]); studies(cellfun('isempty',studies)) = [];
   ws = warning('off','MATLAB:print:ContentTypeImageSuggested'); % vector output of many objects
   for di = 1:numel(designs)
     job.opts.reportfig.design = designs{di};
-    F = setupFigure(job,E,Q);
+    F = setupFigure(job,E,Q); F.Qs = Qs;
+    F.private = ''; % (scan dates of the coded session labels of the level 1, see privateMonths)
+    if job.opts.anonymize == 1, F.private = fullfile(Poutdir,[job.BIDSdir '-private'],job.BIDSsubdir); end
 
-    % overview page and one page per site (for several sites, but not for 
-    % more than opts.reportfig.maxsites sites, see manySites)
-    pages = {''};
-    if numel(F.sites) > 1 && ~manySites(F), pages = [pages F.sites]; end %#ok<AGROW>
+    % overview page, one page per site (for several sites, but not for 
+    % more than opts.reportfig.maxsites sites, see manySites), and one page
+    % per study, each as own file
+    pg = @(kind,names) struct('kind',kind,'name',names);
+    parts = {pg('',{''}), Ppdf{di}};
+    if numel(F.sites) > 1 && ~manySites(F)
+      parts(end+1,:) = {pg('site',F.sites), fullfile(Prep,['report_' job.BIDSsubdir '-sites_' dnames{di} '.pdf'])};
+    end
+    if ~isempty(studies)
+      parts(end+1,:) = {pg('study',studies), fullfile(Prep,['report_' job.BIDSsubdir '-studies_' dnames{di} '.pdf'])};
+    end
     fh = figure('Visible','off','Color',F.bg,'Units','centimeters','Position',[1 1 F.pw F.ph], ...
       'PaperUnits','centimeters','PaperSize',[F.pw F.ph],'PaperPosition',[0 0 F.pw F.ph], ...
       'MenuBar','none','ToolBar','none','InvertHardcopy','off');
     fhclean = onCleanup(@() close(fh));
-    for pgi = 1:numel(pages)
-      clf(fh); set(fh,'Color',F.bg);
-      if isempty(pages{pgi})
-        si = true(numel(S),1); ei = true(numel(E),1);
-      else
-        si = strcmp(textCol(S,'site'),pages{pgi}); ei = strcmp(textCol(E,'site'),pages{pgi});
+    for fi = 1:size(parts,1)
+      pages = parts{fi,1};
+      for pgi = 1:numel(pages)
+        clf(fh); set(fh,'Color',F.bg);
+        switch pages(pgi).kind
+          case 'site'
+            si = strcmp(textCol(S,'site'),pages(pgi).name); ei = strcmp(textCol(E,'site'),pages(pgi).name);
+          case 'study'
+            inStudy = @(c) cellfun(@(s) any(strcmp(strtrim(strsplit(s,';')),pages(pgi).name)),c);
+            si = inStudy(textCol(S,'study')); ei = inStudy(textCol(E,'study'));
+          otherwise
+            si = true(numel(S),1); ei = true(numel(E),1);
+        end
+        drawPage(fh,F,S(si),E(ei),pages(pgi),pgi,numel(pages));
+        cat_io_dcm2bids_helper('printPDF',fh,parts{fi,2},pgi > 1); % (A4 page, see printPDF)
+        if fi == 1 && di == 1, showSPM(fh,F); end
       end
-      drawPage(fh,F,S(si),E(ei),pages{pgi},pgi,numel(pages));
-      cat_io_dcm2bids_helper('printPDF',fh,Ppdf{di},pgi > 1); % (A4 page, see printPDF)
-      if pgi == 1 && di == 1, showSPM(fh,F); end
+      fprintf('  Report figure: %s\n',parts{fi,2});
     end
     clear fhclean
-    fprintf('  Report figure: %s\n',Ppdf{di});
   end
   warning(ws);
 end
@@ -310,20 +337,23 @@ function C = colormapOf(c,n)
   C = min(1,max(0,C(1:n,1:3)));
 end
 % =========================================================================
-function drawPage(fh,F,S,E,site,pgi,npg)
+function drawPage(fh,F,S,E,pg,pgi,npg)
 %drawPage. One page of the report figure with the scans S and sessions E
-%  of all sites (site = '') or of one site in the rows of the help.
+%  of all sites (page pg.kind '') or of one site or study (pg.kind 'site' 
+%  or 'study' with its name pg.name) in the rows of the help.
   w = F.pw - 2*F.mx;
-  drawHeader(fh,F,S,E,site,[F.mx F.ph-F.mx-2.1 w 2.1]);
+  site = ''; if strcmp(pg.kind,'site'), site = pg.name; end
+  drawHeader(fh,F,S,E,pg,[F.mx F.ph-F.mx-2.1 w 2.1]);
 
   % data: sessions per month and sites (panel)
   % (the site table gets more space for more site columns, about 1.3 cm 
   % each, down to a third of the panel for the timeline)
   p = [F.mx 22.5 w 4.6]; drawPanel(fh,F,p);
   nc = ~isempty(site) + numel(F.sites) * (isempty(site) && ~manySites(F)) + (numel(F.sites) > 1); % (see drawSiteTable)
+  if strcmp(pg.kind,'study'), nc = 2; end
   ws = min(p(3) * 2/3, max(p(3) - 12.2, 1.8 + 1.3 * nc));
   drawTimeline(fh,F,E,[p(1)+0.15 p(2)+0.1 p(3)-ws-0.6 p(4)-0.2]);
-  drawSiteTable(fh,F,site,[p(1)+p(3)-ws-0.15 p(2)+0.15 ws p(4)-0.3]);
+  drawSiteTable(fh,F,pg,[p(1)+p(3)-ws-0.15 p(2)+0.15 ws p(4)-0.3]);
 
   % sample: age/sex table with the sex pie, age pyramid, and subjects per
   % site (panel)
@@ -348,9 +378,9 @@ function drawPage(fh,F,S,E,site,pgi,npg)
   c = panelCells(fh,F,[F.mx 0.6 w 5.5],3);
   rn = {'PFR','PCP','BBR','SOR','PRR','SQR'}; % (the order of the header)
   if isscalar(unique(textCol(E,'site'))) % one site: the ratings of all scans by datatype
-    drawRatings(fh,F,scanPCP(S),rn,rn,c(1,:),'Scan ratings','datatype');
+    drawRatings(fh,F,scanPCP(S),rn,rn,c(1,:),'Scan ratings','datatype',[0 11]);
   else
-    drawRatings(fh,F,sessionPCP(E,S),rn,rn,c(1,:),'Session ratings');
+    drawRatings(fh,F,sessionPCP(E,S),rn,rn,c(1,:),'Session ratings','site',[0 11]);
   end
   drawRatings(fh,F,E,strcat(F.tnam,'_SQR'),F.tnam,c(2,:),'Image quality SQR (best scans)');
   drawCompleteness(fh,F,S,E,c(3,:));
@@ -381,9 +411,25 @@ function [ax,tax] = cellAxes(fh,F,c,ttl,side)
 end
 % =========================================================================
 function drawPanel(fh,F,p)
-%drawPanel. Background of a panel (light background of the design).
+%drawPanel. Background of a panel (light background of the design, round
+%  corners).
   ax = textAxes(fh,F,p);
-  patch(ax,[0 1 1 0],[0 0 1 1],F.bgl,'EdgeColor','none');
+  roundBox(ax,F,[0 0 1 1],F.bgl,0.25);
+end
+% =========================================================================
+function h = roundBox(ax,F,b,col,r)
+%roundBox. Box b ([x y w h] in data units of the axes ax) with the color
+%  col and round corners of the radius r (cm, default 0.08, at most half
+%  of the box).
+  if ~exist('r','var'), r = 0.08; end
+  u = get(ax,'Units'); set(ax,'Units','normalized'); p = get(ax,'Position'); set(ax,'Units',u);
+  sx = diff(get(ax,'XLim')) / (p(3) * F.pw); sy = diff(get(ax,'YLim')) / (p(4) * F.ph); % (data units per cm)
+  r  = max(0,min([r, b(3) / sx / 2, b(4) / sy / 2])); rx = r * sx; ry = r * sy;
+  t  = linspace(0,pi/2,7);
+  cx = [b(1)+b(3)-rx, b(1)+rx, b(1)+rx, b(1)+b(3)-rx]; cy = [b(2)+b(4)-ry, b(2)+b(4)-ry, b(2)+ry, b(2)+ry];
+  x  = []; y = [];
+  for k = 1:4, x = [x cx(k) + rx*cos(t + (k-1)*pi/2)]; y = [y cy(k) + ry*sin(t + (k-1)*pi/2)]; end %#ok<AGROW>
+  h  = patch(ax,x,y,col,'EdgeColor','none');
 end
 % =========================================================================
 function c = panelCells(fh,F,p,n)
@@ -416,12 +462,13 @@ function w = drawImage(fh,F,P,pos,align,square)
   end
 end
 % =========================================================================
-function drawHeader(fh,F,S,E,site,p)
+function drawHeader(fh,F,S,E,pg,p)
 %drawHeader. Logos of the design (left and right), title, numbers of
 %  subjects, sessions, and scans, the scanner of site pages, and the table
 %  of the median ratings of the sessions with icons (fonts of 85% of the
-%  page).
-  if isempty(site) && isscalar(F.sites), site = F.sites{1}; end % project of one site
+%  page) of the page pg (see drawPage).
+  site = ''; if strcmp(pg.kind,'site'), site = pg.name; end
+  if isempty(pg.kind) && isscalar(F.sites), site = F.sites{1}; end % project of one site
   hs = 0.85;                                        % font scale of the header
   lh = 1.6; x0 = p(1); x1 = p(1) + p(3); yl = p(2) + p(4) - lh - 0.1; % (square space of the logos)
   if ~isempty(F.logos), x0 = x0 + drawImage(fh,F,F.logos{1},[x0 yl 0 lh],'left',true) + 0.35; end
@@ -432,7 +479,10 @@ function drawHeader(fh,F,S,E,site,p)
   ax = textAxes(fh,F,[x0 p(2) x1 - x0 - tw - 0.2 p(4)]);
   text(ax,0,0.86,sprintf('DCM2BIDS report: %s',F.project),'FontSize',F.fst*hs,'FontWeight','bold', ...
     'Interpreter','none','Color',F.fg);
-  if isempty(site)
+  if strcmp(pg.kind,'study')
+    ns  = numel(unique(textCol(E,'site')));
+    str = sprintf('BIDS directory %s: study %s (%d site%s)',F.dataset,pg.name,ns,repmat('s',1,ns ~= 1));
+  elseif isempty(site)
     str = sprintf('BIDS directory %s: overview of %d sites',F.dataset,numel(F.sites));
   else
     str = sprintf('BIDS directory %s: site %s',F.dataset,site);
@@ -471,7 +521,7 @@ function drawHeader(fh,F,S,E,site,p)
     if isfinite(v), col = F.mix(F.col2mark(mark),0.6); else, col = F.mix(F.fgl,0.15); vstr = 'n/a'; end
     text(ax,0,0.5,R{ri,1},'FontSize',F.fs*hs,'Color',F.fg,'VerticalAlignment','middle');
     bx = 1 - 1.0 / (tw - wi - 0.12);               % value box of 1 cm
-    patch(ax,[bx 1 1 bx],[0.1 0.1 0.9 0.9],col,'EdgeColor','none');
+    roundBox(ax,F,[bx 0.1 1-bx 0.8],col);
     text(ax,(bx+1)/2,0.5,vstr,'FontSize',F.fs*hs,'FontWeight','bold','HorizontalAlignment','center', ...
       'VerticalAlignment','middle','Color',F.fg);
   end
@@ -486,20 +536,21 @@ function drawTimeline(fh,F,E,c)
   tok = regexp(sid,'^ses-(\d{4})(\d{2})\d{2}','tokens','once');
   ym  = nan(numel(sid),2);
   for i = 1:numel(tok), if ~isempty(tok{i}), ym(i,:) = str2double(tok{i}); end, end
+  ym  = privateMonths(F,E,ym);                     % (coded session labels)
   ok  = ym(:,1) >= 1980 & ym(:,1) <= 2100 & ym(:,2) >= 1 & ym(:,2) <= 12;
   str = 'Sessions per month';
   if any(ok)
     mi  = (ym(:,1) - 1) * 12 + ym(:,2);              % month index
     m0  = min(mi(ok)); nm = max(mi(ok)) - m0 + 1;
     lab = arrayfun(@(m) sprintf('%04d-%02d',floor((m-1)/12)+1,mod(m-1,12)+1),m0:m0+nm-1,'UniformOutput',false);
-    str = sprintf('%s (%d sessions, %s to %s)',str,sum(ok),lab{1},lab{end});
+    str = sprintf('%s (N=%d, %s to %s)',str,sum(ok),lab{1},lab{end});
     if any(~ok), str = sprintf('%s, %d without date',str,sum(~ok)); end
-    if c(3) < 10, str = sprintf('Sessions (%d, %s to %s)',sum(ok),lab{1},lab{end}); end % (narrow cell for many sites)
+    if c(3) < 10, str = sprintf('Sessions (N=%d, %s to %s)',sum(ok),lab{1},lab{end}); end % (narrow cell for many sites)
   end
   ax = cellAxes(fh,F,c,str,0);
   if ~any(ok)
     axis(ax,'off');
-    text(ax,0.5,0.5,'no session dates (e.g. coded session labels of anonymize > 1)','FontSize',F.fs, ...
+    text(ax,0.5,0.5,'no session dates (e.g. coded session labels of the anonymization level 2)','FontSize',F.fs, ...
       'HorizontalAlignment','center','Color',F.fgl);
     return
   end
@@ -526,22 +577,50 @@ function drawTimeline(fh,F,E,c)
   ylabel(ax,'sessions','FontSize',F.fss,'Color',F.fg);
 end
 % =========================================================================
-function drawSiteTable(fh,F,site,c)
+function ym = privateMonths(F,E,ym)
+%privateMonths. Year and month ym of the sessions E without date label 
+%  (rows of NaN) from the scan dates of the private sessions files of the
+%  pseudonymization level (F.private, see writePrivateSession in 
+%  cat_io_dcm2bids_bids), i.e. only the months per site are shown.
+  if ~isfield(F,'private') || isempty(F.private), return; end
+  sub = textCol(E,'participant_id'); ses = textCol(E,'session_id'); ds = textCol(E,'dataset');
+  cache = containers.Map('KeyType','char','ValueType','any');
+  for i = reshape(find(isnan(ym(:,1))),1,[])
+    root = F.private; if ~strcmp(ds{i},F.dataset), root = fullfile(root,ds{i}); end
+    P = fullfile(root,sub{i},[sub{i} '_sessions.tsv']);
+    if ~isKey(cache,P), cache(P) = readTable(P); end
+    R = cache(P); if isempty(R) || ~isfield(R,'scan_date'), continue; end
+    d = textCol(R,'scan_date'); d = d(strcmp(textCol(R,'session_id'),ses{i}));
+    if isempty(d), continue; end
+    t = regexp(d{1},'^(\d{4})-(\d{2})','tokens','once');
+    if ~isempty(t), ym(i,:) = str2double(t); end
+  end
+end
+% =========================================================================
+function drawSiteTable(fh,F,pg,c)
 %drawSiteTable. Site table of the project table with the sites as columns
-%  (overview page: all sites and all; site page: the site and all) and the
-%  numbers of subjects, sessions, and scans (blue boxes, more blue for more
-%  data of a site), the median ratings (colors of the marks), and the
-%  protocol conformity percentage as rows, i.e. also the legend of the site
-%  colors.
-  Q  = F.Q; qs = textCol(Q,'site');
-  if isempty(site), cols = F.sites; else, cols = {site}; end
-  if isempty(site) && manySites(F), cols = {}; end % (only all sites together)
-  if any(strcmp(qs,'all')) && ~isscalar(F.sites), cols = [cols {'all'}]; end
+%  (overview page: all sites and all; site page: the site and all; study
+%  page: the study and all of the study table) and the numbers of subjects,
+%  sessions, and scans (blue boxes, more blue for more data of a site), the
+%  median ratings and the protocol conformity percentage (colors of the 
+%  marks, in the order of the header) as rows, i.e. also the legend of the
+%  site colors.
+  site = ''; if strcmp(pg.kind,'site'), site = pg.name; end
+  if strcmp(pg.kind,'study')
+    Q = F.Qs; qs = textCol(Q,'study'); cols = {pg.name};
+    if any(strcmp(qs,'all')), cols = [cols {'all'}]; end
+  else
+    Q  = F.Q; qs = textCol(Q,'site');
+    if isempty(site), cols = F.sites; else, cols = {site}; end
+    if isempty(site) && manySites(F), cols = {}; end % (only all sites together)
+    if any(strcmp(qs,'all')) && ~isscalar(F.sites), cols = [cols {'all'}]; end
+  end
   if ~isfield(Q,'PCP') && isfield(Q,'conform'), [Q.PCP] = Q.conform; end % (tables of former versions)
   rows = {'subjects','subjects'; 'sessions','sessions'; 'scans','scans'; ...
-          'SQR (median)','SQR'; 'PFR (median)','PFR'; 'SOR (median)','SOR'; 'PCP','PCP'};
+          'PFR (median)','PFR'; 'PCP','PCP'; 'SOR (median)','SOR'; 'SQR (median)','SQR'};
   ax = textAxes(fh,F,c);
-  ttl = 'Sites'; if isempty(site) && manySites(F), ttl = sprintf('Sites (%d, all together)',numel(F.sites)); end
+  ttl = 'Sites'; if isempty(site) && isempty(pg.kind) && manySites(F), ttl = sprintf('Sites (%d, all together)',numel(F.sites)); end
+  if strcmp(pg.kind,'study'), ttl = 'Study'; end
   text(ax,0.0,1.0,ttl,'FontSize',F.fsh,'FontWeight','bold','Color',F.fg,'VerticalAlignment','top');
   nc = numel(cols); x0 = 1.8 / c(3); cw = (1 - x0) / max(1,nc); rh = 0.88 / (size(rows,1) + 1.3); % (row names 1.8 cm)
   V  = nan(size(rows,1),nc);
@@ -558,8 +637,8 @@ function drawSiteTable(fh,F,site,c)
   hh = gobjects(1,nc);
   for ci = 1:nc
     xc = x0 + (ci - 0.5) * cw;
-    if ~strcmp(cols{ci},'all')
-      patch(ax,xc + cw*[-0.42 0.42 0.42 -0.42],y + rh*[0.47 0.47 0.62 0.62],siteColor(F,cols{ci}),'EdgeColor','none');
+    if ~strcmp(cols{ci},'all') && ~strcmp(pg.kind,'study')
+      roundBox(ax,F,[xc - 0.42*cw, y + 0.47*rh, 0.84*cw, 0.15*rh],siteColor(F,cols{ci}),0.04);
     end
     hh(ci) = text(ax,xc,y - rh*0.05,cols{ci},'FontSize',F.fss,'FontWeight','bold','Color',F.fg, ...
       'HorizontalAlignment','center','VerticalAlignment','middle','Interpreter','none');
@@ -575,14 +654,14 @@ function drawSiteTable(fh,F,site,c)
       if ri <= 3 && isfinite(v)                    % numbers (blue boxes)
         str = sprintf('%d',round(v));
         if ~strcmp(cols{ci},'all'), col = F.mixp(F.cntcol,0.6 * min(1,v / vmax)); end
-      elseif ri <= 6 && isfinite(v)                % ratings
-        str = sprintf('%0.2f',v); col = F.mixp(F.col2mark(v),0.6);
-      elseif isfinite(v)                           % protocol conformity percentage
+      elseif strcmp(rows{ri,2},'PCP') && isfinite(v) % protocol conformity percentage
         str = sprintf('%0.0f%%',v); col = F.mixp(F.col2mark(1 + 5*(1 - v/100)),0.6);
+      elseif isfinite(v)                           % ratings
+        str = sprintf('%0.2f',v); col = F.mixp(F.col2mark(v),0.6);
       else
         str = 'n/a';
       end
-      if ~isempty(col), patch(ax,xc + cw*[-0.45 0.45 0.45 -0.45],y + rh*[-0.42 -0.42 0.42 0.42],col,'EdgeColor','none'); end
+      if ~isempty(col), roundBox(ax,F,[xc - 0.45*cw, y - 0.42*rh, 0.9*cw, 0.84*rh],col); end
       fw = 'normal'; if strcmp(cols{ci},'all'), fw = 'bold'; end
       hv(end+1) = text(ax,xc,y,str,'FontSize',F.fss,'Color',F.fg,'HorizontalAlignment','center', ...
         'VerticalAlignment','middle','FontWeight',fw); %#ok<AGROW>
@@ -666,8 +745,7 @@ function drawSexTable(fh,F,E,c)
   % columns (left edge and width in cm) and rows (row 0 is the header)
   X   = [1.32 1.15; 2.55 0.62; 3.25 0.72; 4.05 0.72]; hdr = {'n (%)','age','SD','range'};
   rh  = 0.45; yc = @(r) 1 - (0.46 + (r + 0.5) * rh) / c(4);
-  box = @(ci,r,col) patch(ax,(X(ci,1) + [0 X(ci,2) X(ci,2) 0]) / c(3),yc(r) + 0.42 * rh / c(4) * [-1 -1 1 1], ...
-    col,'EdgeColor','none');
+  box = @(ci,r,col) roundBox(ax,F,[X(ci,1) / c(3), yc(r) - 0.42 * rh / c(4), X(ci,2) / c(3), 0.84 * rh / c(4)],col);
   val = @(ci,r,str,fw) text(ax,(X(ci,1) + X(ci,2)/2) / c(3),yc(r),str,'FontSize',F.fss,'FontWeight',fw, ...
     'Color',F.fg,'HorizontalAlignment','center','VerticalAlignment','middle');
   for ci = 1:4, val(ci,0,hdr{ci},'bold'); end
@@ -843,7 +921,7 @@ function drawSiteSample(fh,F,E,c)
     y = 1 - (si - 0.4 + pad) / (ns + 0.2 + 2*pad);
     for ci = 1:2
       if ~isfinite(A(si,ci)), continue; end
-      patch(tax,X(ci,1) + [0 X(ci,2) X(ci,2) 0],y + bh/2 * [-1 -1 1 1],ageColor(F,A(si,ci),kind{ci}),'EdgeColor','none');
+      roundBox(tax,F,[X(ci,1), y - bh/2, X(ci,2), bh],ageColor(F,A(si,ci),kind{ci}));
       fmt = '%0.1f'; if ci == 2, fmt = '\\pm%0.1f'; end
       text(tax,X(ci,1) + X(ci,2)/2,y,sprintf(fmt,A(si,ci)),'FontSize',F.fss,'Color',F.fg,'HorizontalAlignment','center', ...
         'VerticalAlignment','middle');
@@ -1132,28 +1210,32 @@ function drawCompleteness(fh,F,S,E,c)
   end
 end
 % =========================================================================
-function drawRatings(fh,F,E,fields,names,c,ttl,colorby)
+function drawRatings(fh,F,E,fields,names,c,ttl,colorby,lim)
 %drawRatings. Box plots of the ratings of the fields of the records E
-%  (sessions, or the scans of one site) (marks 0.5 to 6.5 with the colors
-%  of the marks, worse ratings are clipped) with the data points (colored
-%  by site, or by datatype for colorby 'datatype' with a legend), the
-%  median, and the number of records of each rating.
-  if ~exist('colorby','var'), colorby = 'site'; end
+%  (sessions, or the scans of one site) (marks of the range lim, default
+%  0.5 to 6.5, with the colors of the marks, worse ratings are clipped)
+%  with the data points (colored by site, or by datatype for colorby 
+%  'datatype' with a legend above the diagram on the right), the median,
+%  and the number of records of each rating.
+  if ~exist('colorby','var') || isempty(colorby), colorby = 'site'; end
+  if ~exist('lim','var') || isempty(lim), lim = F.marks; end
+  nm = round(lim(2) - 1);                          % marks with background colors (6 for 0.5-6.5, 10 for 0-11)
   ax = cellAxes(fh,F,c,ttl,0);
   n  = numel(fields); data = cell(1,n); site = textCol(E,colorby);
   for fi = 1:n, data{fi} = numCol(E,fields{fi}); end
   nv = cellfun(@(d) sum(isfinite(d)),data);
   if ~any(nv), noData(ax,F,{'no ratings'}); return; end
-  datac = cellfun(@(d) min(F.marks(2),max(F.marks(1),d(isfinite(d)))),data,'UniformOutput',false);
+  datac = cellfun(@(d) min(lim(2),max(lim(1),d(isfinite(d)))),data,'UniformOutput',false);
   datac(nv == 0) = {nan};
   set(0,'CurrentFigure',fh); set(fh,'CurrentAxes',ax);
-  cat_plot_boxplot(datac,struct('names',{names},'ylim',F.marks,'ygrid',0,'fontsize',F.fss, ...
+  cat_plot_boxplot(datac,struct('names',{names},'ylim',lim,'ygrid',0,'fontsize',F.fss, ...
     'groupcolor',repmat([.55 .55 .62],n,1),'showdata',0,'outliers',0,'median',2,'trans',0.4,'sat',0.4));
   hold(ax,'on');
   % mark colors in the background (as the QC ratings)
-  hp = gobjects(1,6);
-  for mi = 1:6
-    hp(mi) = patch(ax,[0.4 n+1 n+1 0.4],mi + [-0.5 -0.5 0.5 0.5],F.mix(F.col2mark(mi),F.markbg),'EdgeColor','none');
+  hp = gobjects(1,nm);
+  for mi = 1:nm
+    yb = mi + [-0.5 0.5]; if mi == 1, yb(1) = lim(1); end; if mi == nm, yb(2) = lim(2); end
+    hp(mi) = patch(ax,[0.4 n+1 n+1 0.4],yb([1 1 2 2]),F.mix(F.col2mark(mi),F.markbg),'EdgeColor','none');
   end
   uistack(hp,'bottom');
   % data points (by site, behind the boxes, clipped ratings as triangles),
@@ -1163,8 +1245,8 @@ function drawRatings(fh,F,E,fields,names,c,ttl,colorby)
     d = data{fi}; ok = isfinite(d); d = d(ok); s = site(ok);
     [~,so] = sort(d); x = zeros(size(d));
     x(so) = fi + 0.32 * (mod((0:numel(d)-1)' * 0.618,1) - 0.5);
-    dc = min(F.marks(2),max(F.marks(1),d));
-    mk = repmat('o',size(d)); mk(d > F.marks(2)) = '^'; mk(d < F.marks(1)) = 'v';
+    dc = min(lim(2),max(lim(1),d));
+    mk = repmat('o',size(d)); mk(d > lim(2)) = '^'; mk(d < lim(1)) = 'v';
     [us,~,ui] = unique(s);
     for si = 1:numel(us)
       if strcmp(colorby,'datatype'), col = dtColor(F,us{si}); else, col = siteColor(F,us{si}); end
@@ -1177,20 +1259,21 @@ function drawRatings(fh,F,E,fields,names,c,ttl,colorby)
       end
     end
     md = median(d);
-    text(ax,fi + 0.40,min(F.marks(2)-0.2,max(F.marks(1)+0.2,md)),sprintf('%0.2f',md),'FontSize',F.fss, ...
+    text(ax,fi + 0.40,min(lim(2)-0.2,max(lim(1)+0.2,md)),sprintf('%0.2f',md),'FontSize',F.fss, ...
       'Color',F.fg,'FontWeight','bold');
   end
   if ~isempty(hd), uistack(hd,'bottom'); end
   uistack(hp,'bottom');
-  set(ax,'XLim',[0.4 n+1],'YLim',F.marks,'YTick',1:6,'YDir','normal','Layer','top','Color',F.bg, ...
+  set(ax,'XLim',[0.4 n+1],'YLim',lim,'YTick',1:nm,'YDir','normal','Layer','top','Color',F.bg, ...
     'XColor',F.fgl,'YColor',F.fgl,'FontSize',F.fss, ...
     'XTick',1:n,'TickLabelInterpreter','tex','XTickLabel',cellfun(@(nm,k) ...
     sprintf('%s\\newline{\\fontsize{%g}n=%d}',strrep(nm,'_','\_'),F.fss*0.85,k),names,num2cell(nv),'UniformOutput',false));
   ylabel(ax,'mark','FontSize',F.fss,'Color',F.fg);
-  if strcmp(colorby,'datatype') % legend of the datatypes (top left)
+  if strcmp(colorby,'datatype') % legend of the datatypes (above the diagram on the right)
     dt = unique(site(~cellfun('isempty',site))); [~,o] = ismember(dt,F.dtnam); o(o==0) = numel(F.dtnam) + 1; [~,o] = sort(o); dt = dt(o);
     str = strjoin(cellfun(@(d) sprintf('\\color[rgb]{%0.2f %0.2f %0.2f}%s',dtColor(F,d),d),dt(:)','UniformOutput',false),'  ');
-    text(ax,0.55,F.marks(2) - 0.15,str,'FontSize',F.fss,'Interpreter','tex','VerticalAlignment','top');
+    text(ax,n+1,lim(2),str,'FontSize',F.fss,'Interpreter','tex','HorizontalAlignment','right', ...
+      'VerticalAlignment','bottom','Clipping','off');
   end
 end
 % =========================================================================

@@ -922,8 +922,8 @@ function R = catRecords(R,S)
 %  previous version of the batch without a new field).
   if isempty(R), R = S; return; end
   if isempty(S), return; end
-  for fn = setdiff(fieldnames(S),fieldnames(R))', [R.(fn{1})] = deal(nan); end
-  for fn = setdiff(fieldnames(R),fieldnames(S))', [S.(fn{1})] = deal(nan); end
+  for fn = reshape(setdiff(fieldnames(S),fieldnames(R)),1,[]), [R.(fn{1})] = deal(nan); end
+  for fn = reshape(setdiff(fieldnames(R),fieldnames(S)),1,[]), [S.(fn{1})] = deal(nan); end
   R = [R(:)' reshape(orderfields(S,R),1,[])];
 end
 % =========================================================================

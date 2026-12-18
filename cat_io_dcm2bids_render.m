@@ -1965,7 +1965,7 @@ end
 % =========================================================================
 function s = anatOther(F)
 %anatOther. Warning of a session without anatomical scan in the image F
-%  (TeX, e.g. 'no ses-w0001 T1w -> use ses-w0000 T1w', otherwise ''): the
+%  (TeX, e.g. 'no ses-d00007 T1w -> use ses-d00000 T1w', otherwise ''): the
 %  anatomical rows of the other session in the session report (F.foreign)
 %  and all images of the session that rely on the T1w of the other session
 %  (F.t1other, i.e. the DTI and rs-fMRI results and the scans with the

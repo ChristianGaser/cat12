@@ -246,9 +246,9 @@ function R = testImport(E)
   if ~isempty(Prep)
     Px = fullfile(Prep{1},['report_' spm_file(Ptab{1},'filename') '.xlsx']); info = 'no Excel file';
     if exist(Px,'file')
-      [X,xs] = cat_io_xls(Px,'project');
+      [X,xs] = cat_io_xls(Px,'project'); X = X(2:end,:); % (without the group header)
       xc   = cellfun(@num2str,X(2:end,strcmp(X(1,:),'color')),'UniformOutput',false);
-      ok   = numel(xs) >= 3 && isequal(xs(1:3),{'project','sessions','scans'}) && isequal(size(X),size(Q)) && ...
+      ok   = numel(xs) >= 3 && strcmp(xs{1},'project') && all(ismember({'sessions','scans'},xs)) && isequal(size(X),size(Q)) && ...
         isequal(X(1,:),Q(1,:)) && isequal(xc(st),qc(st));
       info = sprintf('%d sheets (%s), project %dx%d',numel(xs),strjoin(xs,', '),size(X));
     end
@@ -278,10 +278,11 @@ function R = testImport(E)
     t1,nimg1,t2,isequal(names(L3),names(L0))));
 
   % (5) acquisition time of the sessions (acq_time of the sessions files) of
-  % the anonymization levels 0 (date and time) and 1 (date and full hour),
-  % the level 2 is tested by the export (anonymized-bids)
+  % the anonymization levels 0 (date and time) and 1 (date shifted to the
+  % first session 1900-01-01 and the full hour), the level 2 is tested by
+  % the export (anonymized-bids)
   T3 = fullfile(E.Pout,'acqtime'); fresh(T3); acq = {'',''};
-  pat = {'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$','^\d{4}-\d{2}-\d{2}T\d{2}:00:00$'}; 
+  pat = {'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$','^1900-01-01T\d{2}:00:00$'}; 
   for level = 0:1
     job = E.job0; job.outdir = {T3}; job.data = E.dcm(1); job.opts.output = 1; job.opts.anonymize = level;
     evalc('cat_io_dcm2bids(job);');
@@ -292,10 +293,11 @@ function R = testImport(E)
       if ~isempty(c) && size(C,1) > 1, acq{level + 1} = char(string(C{2,c})); end
     end
   end
-  ok = all(cellfun(@(a,p) ~isempty(regexp(a,p,'once')),acq,pat)) && strcmp(acq{1}(1:min(13,end)),acq{2}(1:min(13,end))); 
-  R(end+1) = struct('name','acq-time','ok',ok,'info',sprintf(['level 0 date and time: %d, level 1 date and full ' ...
-    'hour: %d, same date and hour: %d'],~isempty(regexp(acq{1},pat{1},'once')),~isempty(regexp(acq{2},pat{2},'once')), ...
-    numel(acq{1}) >= 13 && numel(acq{2}) >= 13 && strcmp(acq{1}(1:min(13,end)),acq{2}(1:min(13,end))))); 
+  hour = @(a) a(min(12,end):min(13,end)); same = numel(acq{1}) >= 13 && numel(acq{2}) >= 13 && strcmp(hour(acq{1}),hour(acq{2}));
+  ok = all(cellfun(@(a,p) ~isempty(regexp(a,p,'once')),acq,pat)) && same; 
+  R(end+1) = struct('name','acq-time','ok',ok,'info',sprintf(['level 0 date and time: %d, level 1 shifted date and full ' ...
+    'hour: %d, same hour: %d (%s, %s)'],~isempty(regexp(acq{1},pat{1},'once')),~isempty(regexp(acq{2},pat{2},'once')), ...
+    same,acq{1},acq{2})); 
 end
 % =========================================================================
 function R = testSelection(E)
@@ -305,7 +307,7 @@ function R = testSelection(E)
   load(E.PL0,'L0');
   [sA,sB,sesA] = dbSubjects(E); bA = bidsSub(sA,E.DB); bB = bidsSub(sB,E.DB);
   t1w = dir(fullfile(E.DB,sA,sesA{1},'snr-*T1w*')); t1w = fullfile(t1w(1).folder,t1w(1).name);
-  pat = @(s) [bA '/' bidsSes(s)]; anat = [pat(sesA{1}) '/(anat/.*_T1w|catDCM2BIDSaffine)'];
+  pat = @(s) [bA '/' bidsSes(s,sesA,bA,L0)]; anat = [pat(sesA{1}) '/(anat/.*_T1w|catDCM2BIDSaffine)'];
   tests = {
     'subject',        {fullfile(E.DB,sA)},                                  bA
     'session',        {fullfile(E.DB,sA,sesA{2})},                          pat(sesA{2})
@@ -375,7 +377,7 @@ function R = testSpecial(E)
   [sA,~,sesA] = dbSubjects(E); bA = bidsSub(sA,E.DB);
   t1w = dir(fullfile(E.DB,sA,sesA{1},'snr-*T1w*')); t1w = fullfile(t1w(1).folder,t1w(1).name);
   jsonsDB = @(d) numel(dir(fullfile(d,'*=*=*=*.json'))) - numel(dir(fullfile(d,'catDCM2BIDS*.json')));
-  sesLb = sel(Lb,[bA '/' bidsSes(sesA{1})]);
+  sesLb = sel(Lb,[bA '/' bidsSes(sesA{1},sesA,bA,L0)]);
 
   % stored settings of a previous version (with longDBnames)
   resetBIDS(E.T); job = E.job0; job.data = {E.DB}; job.opts.Pdcm2nii = E.fake; evalc('cat_io_dcm2bids(job);');
@@ -394,7 +396,7 @@ function R = testSpecial(E)
   resetBIDS(E.T); job = E.job0; job.data = {t1w}; job.opts.Pdcm2nii = E.fake; txt = evalc('cat_io_dcm2bids(job);');
   Lt = names(scans(listing(E.B)));
   delete([Pc '.json']); delete([Pc '.nii.gz']);
-  R(end+1) = struct('name','db-two-copies','ok',isequal(Lt,sel(Lb,[bA '/' bidsSes(sesA{1}) '/(anat/.*_T1w|catDCM2BIDSaffine)'])) && ...
+  R(end+1) = struct('name','db-two-copies','ok',isequal(Lt,sel(Lb,[bA '/' bidsSes(sesA{1},sesA,bA,L0) '/(anat/.*_T1w|catDCM2BIDSaffine)'])) && ...
     any(contains(Lt,sn)),'info',sprintf('%d files, repeated: %d',numel(Lt),numel(strfind(txt,'ignore repeated'))));
 
   % DICOM session selected by another path (symbolic link): read again, but no new scans
@@ -498,18 +500,23 @@ function R = testSpecial(E)
     end
     o.anonymize = 1; L{4,k} = cat_io_dcm2bids_bids('sessionLabel',fullfile(Dl,'sub-B-1',T{k,1}),T{k,2},o,0);
   end
+  % day labels (default unit, 5 digits)
+  o.sesunit = 'd'; o.anonymize = 1; Ld = cell(1,5);
+  for k = 1:5, Ld{k} = cat_io_dcm2bids_bids('sessionLabel',fullfile(Dl,'sub-A-1',S{k,1}),S{k,2},o,off); end
+  ed = {'ses-d00000','ses-d00000b','ses-d00002','ses-d00004','ses-d00004'}; o.sesunit = 'w';
   e = {'ses-20250101','ses-20250101b','ses-20250103','ses-20250105','ses-20250105'; ...
-       'ses-w0000','ses-w0000b','ses-w0000c','ses-w0001','ses-w0001'};
+       'ses-w0000','ses-w0000b','ses-w0000c','ses-w0001','ses-w0001'}; % (level 0 not compared, level 1 and 2)
   % sessions without date (time only, a study in two directories) and with 
-  % the date 1970-01-01 (placeholder of anonymized data, no shifted date)
+  % the date 1970-01-01 (placeholder of anonymized data, with the offset 0
+  % 70 years after the first session 1900-01-01)
   C = {'ses-1116','134431'; 'ses-1116-20180925','134431'; 'ses-1117','150000'; 'ses-1-19700101','19700101120000'};
   for k = 1:3, fakeSession(Dl,'sub-C-1',C(k,:)); end, fakeSession(Dl,'sub-D-1',C(4,:));
   o.anonymize = 1; Lc = cell(1,4);
   for k = 1:4, Lc{k} = cat_io_dcm2bids_bids('sessionLabel',fullfile(Dl,['sub-' char('C' + (k == 4)) '-1'],C{k,1}),C{k,2},o,0); end
-  ec = {'ses-NA','ses-NA','ses-NAb','ses-19700101'};
-  R(end+1) = struct('name','session-labels','ok',numel(unique(L(1,:))) == 4 && isequal(L(2,:),e(1,:)) && ...
-    isequal(L(3,:),e(2,:)) && isequal(L(4,:),e(2,:)) && isequal(Lc,ec),'info',sprintf('level 1: %s; level 2: %s; import: %s; %s', ...
-    strjoin(L(2,:),' '),strjoin(L(3,:),' '),strjoin(L(4,:),' '),strjoin(Lc,' ')));
+  ec = {'ses-NA','ses-NA','ses-NAb','ses-w3652'};
+  R(end+1) = struct('name','session-labels','ok',numel(unique(L(1,:))) == 4 && isequal(L(2,:),e(2,:)) && ...
+    isequal(L(3,:),e(2,:)) && isequal(L(4,:),e(2,:)) && isequal(Lc,ec) && isequal(Ld,ed),'info',sprintf('level 1: %s; level 2: %s; import: %s; %s; days: %s', ...
+    strjoin(L(2,:),' '),strjoin(L(3,:),' '),strjoin(L(4,:),' '),strjoin(Lc,' '),strjoin(Ld,' ')));
 end
 % =========================================================================
 function fakeSession(D,sub,s)
@@ -781,8 +788,9 @@ end
 % =========================================================================
 function [V,ok] = sessionValues(B,S,cols)
 %sessionValues. Values of the columns cols of each session S (by the subject
-%  of its PatientID and the session of its scan date) in the sessions files
-%  of the BIDS directory B (n/a if not available).
+%  of its PatientID and the session of its scan date in the private sessions
+%  file, see cat_io_dcm2bids_anonymize) in the sessions files of the BIDS 
+%  directory B (n/a if not available).
   V = cell(1,numel(S)); ok = true;
   sub = dir(fullfile(B,'sub-*')); sub = sub([sub.isdir]);
   for k = 1:numel(S)
@@ -792,7 +800,11 @@ function [V,ok] = sessionValues(B,S,cols)
     Ps = fullfile(B,sub(si).name,[sub(si).name '_sessions.tsv']);
     if ~exist(Ps,'file'), ok = false; continue; end
     C = cat_io_csv(Ps,'','',struct('delimiter','\t','convert2double',0));
-    ri = find(strcmp(C(:,1),['ses-' strrep(S(k).date,'-','')]),1);
+    Pp = fullfile([fileparts(B) '-private'],spm_file(B,'filename'),sub(si).name,[sub(si).name '_sessions.tsv']);
+    if ~exist(Pp,'file'), ok = false; continue; end
+    Cp = cat_io_csv(Pp,'','',struct('delimiter','\t','convert2double',0));
+    ses = Cp(strcmp(Cp(:,2),S(k).date),1); if isempty(ses), ok = false; continue; end
+    ri = find(strcmp(C(:,1),ses{1}),1);
     if isempty(ri), ok = false; continue; end
     for ci = 1:numel(cols)
       c = find(strcmp(C(1,:),cols{ci}),1);
@@ -1022,7 +1034,7 @@ function R = testExport(E)
   end
   Pn = cat_vol_findfiles(B5,'*.nii.gz'); tim = sum(cellfun(@(P) contains(niiDescrip(P),'Time='),Pn));
   okb = isscalar(sub) && ~isempty(regexp(sub(1).name,'^sub-[A-Z]{2}\d{2}T\d{5}$','once')) && ...
-    ~isempty(ses) && all(strcmp({ses.name},'ses-w0000')) && isempty(found) && tim == 0 && ~isempty(Pn) && ...
+    ~isempty(ses) && all(strcmp({ses.name},'ses-d00000')) && isempty(found) && tim == 0 && ~isempty(Pn) && ...
     nscn == 0 && ~isempty(swt) && all(cellfun(@(x) ~isempty(regexp(x,'^[A-Z]{1,3}\d*$','once')),swt)) && ...
     ~isempty(regexp(acq5,'^1900-01-01T(01|04|07|10|13|16|19|22):30:00$','once'));
   if isempty(sub), sname = 'none'; else, sname = sub(1).name; end
@@ -1181,7 +1193,8 @@ function R = testParallel(E)
     Tp = strrep(Ts{ti},S,P); 
     nd = nd + (~exist(Tp,'file') || ~strcmp(rel(fileread(Ts{ti}),S),rel(fileread(Tp),P))); 
   end
-  np = nnz(~endsWith(cat_vol_findfiles(fullfile(P,'catDCM2BIDSdb-tables'),'*.*'),'.mat')) + ...
+  Tp = cat_vol_findfiles(fullfile(P,'catDCM2BIDSdb-tables'),'*.*'); % (without the logs of the workers)
+  np = nnz(~endsWith(Tp,'.mat') & ~contains(Tp,[filesep 'logs' filesep])) + ...
     numel(cat_vol_findfiles(fullfile(P,'BIDS-pseudonymized'),'participants.tsv')); 
   R(end+1) = struct('name','tables','ok',nd == 0 && np == numel(Ts) && numel(Ts) > 3, ...
     'info',sprintf('%d tables, %d different',numel(Ts),nd)); 
@@ -1200,12 +1213,12 @@ function R = testParallel(E)
   R(end+1) = struct('name','quality ratings','ok',~isempty(Qs) && all(dq(~isnan(dq)) < 0.05) && nnz(isnan(dq)) == 0, ...
     'info',sprintf('%d scans, max SQR difference %0.3f',numel(Qs),max([0 dq]))); 
 
-  % rendered pages (overview, rows, subjects, sessions)
+  % rendered pages (overview, rows, session pages)
   Gs = names(listing(fullfile(S,'BIDS-pseudonymized-report','render'))); 
   Gp = names(listing(fullfile(P,'BIDS-pseudonymized-report','render'))); 
   pg = @(L) L(cellfun('isempty',regexp(L,'/(cache|rows)/','once'))); 
-  R(end+1) = struct('name','rendering','ok',isequal(pg(Gs),pg(Gp)) && ~isempty(sel(Gp,'/subjects/p01_')), ...
-    'info',sprintf('%d pages (%d parallel), %d subject pages',numel(pg(Gs)),numel(pg(Gp)),numel(sel(Gp,'/subjects/p'))));
+  R(end+1) = struct('name','rendering','ok',isequal(pg(Gs),pg(Gp)) && ~isempty(sel(Gp,'/session-anat/sub-')), ...
+    'info',sprintf('%d pages (%d parallel), %d session pages',numel(pg(Gs)),numel(pg(Gp)),numel(sel(Gp,'/session-anat/sub-'))));
 
   % maps of the preprocessing without export (preprocessing 1): no maps in
   % the BIDS derivatives, but the derivatives index in the database and
@@ -1428,7 +1441,14 @@ function b = bidsSub(s,DB)
   end
   b = ['sub-' cat_io_dcm2bids_bids('bidsLabel',site,1) regexprep(tok{2},'[^A-Za-z0-9]','')];
 end
-function b = bidsSes(s), b = ['ses-' regexprep(s,'^.*-','')]; end    % BIDS session of a database session (date)
+function b = bidsSes(s,sesA,bA,L)
+%bidsSes. BIDS session of the database session s of the subject with the 
+%  database sessions sesA (sorted by date) and the BIDS subject bA, i.e. 
+%  the BIDS sessions of bA in the listing L sorted by their label (days 
+%  since the first scan, see cat_io_dcm2bids_anonymize).
+  t = regexp(L,['/' bA '/(ses-[^/]+)/'],'tokens','once'); t = unique([t{:}]);
+  b = t{strcmp(sesA,s)};
+end
 % =========================================================================
 function L = listing(B)
 %listing. Relative files of the BIDS directory B with md5 (without mat files).

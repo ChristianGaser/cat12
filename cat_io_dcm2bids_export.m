@@ -201,7 +201,7 @@ function U = selectSeries(Pjson,datatype,status,site,sub,ses,BIDSfile,opts,A)
       elseif ~exist(I.DICOMdirectory,'dir')
         msg = 'not exported, DICOM directory not available';
       end
-      [Psub,sesname] = fileparts(fileparts(snrdir)); [~,subname] = fileparts(Psub);
+      Psub = fileparts(fileparts(snrdir)); sesname = spm_file(fileparts(snrdir),'filename'); subname = spm_file(Psub,'filename'); % (names with dots)
       key = J.SeriesInstanceUID; X = [];
       if ~isempty(A) % anonymization level 2
         [~,boffset] = cat_io_dcm2bids_anonymize('subject',A,subname);
@@ -498,7 +498,7 @@ function new = anonymizedElements(X)
     '00181251', ''                  % TransmitCoilName
     '00081040', ''                  % InstitutionalDepartmentName
     '00081010', ''                  % StationName
-    '00200010', X.ses               % StudyID (session label, e.g. w0052)
+    '00200010', X.ses               % StudyID (session label, e.g. d00365)
     '00081030', ''                  % StudyDescription
     '00400254', ''                  % PerformedProcedureStepDescription
     '00321060', ''                  % RequestedProcedureDescription

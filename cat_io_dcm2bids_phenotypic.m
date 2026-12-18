@@ -281,7 +281,7 @@ function S = dbSessions(Pmdbdir)
       if ~isempty(P), V = cat_io_dcm2bids_db('assurePatientDCMfields',cat_io_json(P{1})); break; end
     end
     if isempty(V), continue; end
-    [~,sub] = fileparts(D(di).folder);
+    sub = spm_file(D(di).folder,'filename'); % (names with dots)
     pid = normID(V.PatientID); birth = parseDate(V.PatientBirthDate);
     if isempty(pid), part = sub; elseif isnat(birth), part = pid; else, part = [pid '-' char(birth,'yyyyMM')]; end
     S(end+1) = struct('dir',fullfile(D(di).folder,D(di).name),'sub',sub,'pid',pid,'part',part, ...

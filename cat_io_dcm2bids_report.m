@@ -32,13 +32,22 @@ function varargout = cat_io_dcm2bids_report(action,varargin)
 %                      scans, the demographics, median ratings, and the
 %                      color of the site (site dictionary, see siteColors
 %                      of cat_io_dcm2bids_protocols)
+%    studies.<fmt>     as the project table with one row per dataset and
+%                      study (studyName of the phenotypic tables, i.e. the
+%                      sub-studies of the study directory, only with studies)
+%  All tables have the study and the group (participantGroup) of the
+%  phenotypic tables (see cat_io_dcm2bids_phenotypic).
 %  in <outdir>/<subdir>/<BIDSdir>-report/tables/<BIDSsubdir>/ with a JSON
 %  file of each table with the description of its columns, where <fmt> is
 %  opts.tableformat (csv or tsv) and missing values are n/a. The report
 %  figure (see cat_io_dcm2bids_reportfig) shows the tables as diagrams.
 %  The tables are also given as Excel file with one sheet per table and
 %  colored ratings (<outdir>/<subdir>/<BIDSdir>-report/
-%  report_<BIDSsubdir>.xlsx, see opts.reportxlsx and writeWorkbook).
+%  report_<BIDSsubdir>.xlsx, see opts.reportxlsx and writeWorkbook) with a
+%  sheet of the study information (study_info: names, authors, ethics,
+%  funding, and links of the study JSONs, only in the Excel file), and as
+%  short public overview (overview_<BIDSsubdir>.xlsx: project, studies,
+%  study information, and the ratings of the sessions, see writeOverview).
 %  The regional results of each session (see writeRegionTables) are in
 %  <outdir>/<subdir>/<BIDSdir>-report/regions/<BIDSsubdir>/:
 %    <sub>_<ses>_anat.<fmt>  tissue volumes of the lotter2025 regions 
@@ -78,27 +87,35 @@ function writeReportTables(Poutdir,job)
   fmt = job.opts.tableformat;
 
   % scans (all and the typical scan types)
-  [cols,desc] = scanColumns('');
-  X = writeReport(fullfile(Preport,['scans.' fmt]),S,cols,desc,fmt);
+  [cols,desc,grp] = scanColumns('');
+  X = writeReport(fullfile(Preport,['scans.' fmt]),S,cols,desc,fmt,grp);
   [types,tnam] = scanTypes(job.opts);
   for ti = 1:numel(types)
     St = S(strcmp({S.type},types{ti}));
     if isempty(St), continue; end
-    [cols,desc] = scanColumns(types{ti});
-    X(end+1) = writeReport(fullfile(Preport,sprintf('scans_%s.%s',strrep(types{ti},'/','-'),fmt)),St,cols,desc,fmt); %#ok<AGROW>
+    [cols,desc,grp] = scanColumns(types{ti});
+    X(end+1) = writeReport(fullfile(Preport,sprintf('scans_%s.%s',strrep(types{ti},'/','-'),fmt)),St,cols,desc,fmt,grp); %#ok<AGROW>
   end
 
-  % sessions and project
+  % sessions (columns by scan type or by measure, see opts.sessionorder),
+  % project, and studies (only with studies), with the hidden columns of
+  % the Excel file
+  order = 2; if isfield(job.opts,'sessionorder'), order = job.opts.sessionorder; end
   E = sessionRecords(S,types,tnam);
   E = sessionStats(E);
-  [cols,desc] = sessionColumns(types,tnam);
-  X(end+1) = writeReport(fullfile(Preport,['sessions.' fmt]),E,cols,desc,fmt);
-  Q = projectRecords(S,E,job.subdir,types,tnam);
+  [cols,desc,grp] = sessionColumns(types,tnam,order);
+  X(end+1) = writeReport(fullfile(Preport,['sessions.' fmt]),E,cols,desc,fmt,grp,{'T1w_GMV','T1w_WMV','T1w_CSFV'});
+  Q = projectRecords(S,E,job.subdir,types,tnam,'site');
   St = cat_io_dcm2bids_study('ofJob',job); Pdict = {St.sites}; % (site dictionary of the study directory)
   col = cat_io_dcm2bids_protocols('siteColors',Pdict,fullfile(Poutdir,'catDCM2BIDSdb'),{Q.site}); % (site dictionary)
   [Q.color] = col{:};
-  [cols,desc] = projectColumns(types,tnam);
-  X(end+1) = writeReport(fullfile(Preport,['project.' fmt]),Q,cols,desc,fmt);
+  [cols,desc,grp] = projectColumns(types,tnam,'site');
+  X(end+1) = writeReport(fullfile(Preport,['project.' fmt]),Q,cols,desc,fmt,grp,{'sessions','scans','color'});
+  if any(~cellfun('isempty',{E.study}))
+    Qs = projectRecords(S,E,job.subdir,types,tnam,'study');
+    [cols,desc,grp] = projectColumns(types,tnam,'study');
+    X(end+1) = writeReport(fullfile(Preport,['studies.' fmt]),Qs,cols,desc,fmt,grp,{'sessions','scans'});
+  end
   fprintf('  Report tables: %s\n',Preport);
 
   % Excel file of the tables (project, sessions, and scans) with the colors
@@ -117,8 +134,13 @@ function writeReportTables(Poutdir,job)
   for qi = 1:numel(Q)
     if ischar(Q(qi).color) && ~isempty(regexp(Q(qi).color,'^#[0-9A-Fa-f]{6}$','once')), scol(Q(qi).site) = upper(Q(qi).color(2:end)); end
   end
-  writeWorkbook(fullfile(Poutdir,[job.BIDSdir '-report'],sprintf('report_%s.xlsx',job.BIDSsubdir)), ...
-    X([end end-1 1:end-2]),mode,scol);
+  % sheets: project, studies, study information, sessions, and scans
+  nm = {X.name}; [~,o] = ismember({'project','studies','sessions'},nm); o = o(o > 0);
+  X  = X([o find(~ismember(1:numel(X),o))]);
+  si = find(strcmp({X.name},'sessions'),1);
+  X  = [X(1:si-1) studyInfo(St,E) X(si:end)];
+  writeWorkbook(fullfile(Poutdir,[job.BIDSdir '-report'],sprintf('report_%s.xlsx',job.BIDSsubdir)),X,mode,scol);
+  writeOverview(fullfile(Poutdir,[job.BIDSdir '-report'],sprintf('overview_%s.xlsx',job.BIDSsubdir)),X,mode,scol,tnam);
 
   % regional results of each session
   writeRegionTables(fullfile(Poutdir,[job.BIDSdir '-report'],'regions',job.BIDSsubdir),S,fmt);
@@ -169,6 +191,10 @@ function S = collectScans(PBIDS,D)
     r.dataset = spm_file(root,'basename');
     r.participant_id = sub; r.session_id = ses;
     r.site  = tsvValue(Ps,'session_id',ses,'site');
+    r.study = tsvValue(Ps,'session_id',ses,'studyName'); % (phenotypic tables, session or participant)
+    if isempty(r.study), r.study = tsvValue(P0,'participant_id',sub,'studyName'); end
+    r.group = tsvValue(Ps,'session_id',ses,'participantGroup');
+    if isempty(r.group), r.group = tsvValue(P0,'participant_id',sub,'participantGroup'); end
     r.age   = tsvNumber(Ps,'session_id',ses,'age');
     if isnan(r.age), r.age = tsvNumber(P0,'participant_id',sub,'age'); end
     r.sex   = sexCode(tsvValue(P0,'participant_id',sub,'sex'));
@@ -356,8 +382,9 @@ function E = sessionRecords(S,types,tnam)
   for ui = 1:numel(ukey)
     Sk = S(ki==ui);
     e  = struct('dataset',Sk(1).dataset,'participant_id',Sk(1).participant_id, ...
-      'session_id',Sk(1).session_id,'site',Sk(1).site,'age',Sk(1).age,'sex',Sk(1).sex, ...
-      'scans',numel(Sk));
+      'session_id',Sk(1).session_id,'study',Sk(1).study,'site',Sk(1).site,'age',Sk(1).age,'sex',Sk(1).sex, ...
+      'group',Sk(1).group,'NC_n',0,'PAT_n',0,'PAT_group','','scans',numel(Sk));
+    [e.NC_n,e.PAT_n,e.PAT_group] = groupCounts({Sk(1).group}); % (NC or PAT with the patient group)
     % combined ratings: worst protocol fit, power mean of the best quality of each
     % scan type, session orientation, worst coverage and reversal
     e.PFR = maxValue([Sk.PFR]);
@@ -448,29 +475,40 @@ function X = connVectors(P)
   if m == 0, X = nan(numel(P),1); end
 end
 % =========================================================================
-function Q = projectRecords(S,E,project,types,tnam)
+function Q = projectRecords(S,E,project,types,tnam,by)
 %projectRecords. Records of the project table: one row per dataset and
-%  site and one for all sites of each dataset.
+%  site (by 'site', default) or study (by 'study': studyName, sessions of
+%  several studies in each, 'none' for sessions without study) and one for
+%  all sites or studies of each dataset, with the list of the studies or
+%  sites and of the groups of the row.
+  if nargin < 6, by = 'site'; end
+  if strcmp(by,'site'), other = 'study'; else, other = 'site'; end
+  keyOf = @(v) keyList(v,by);
   Q = struct([]);
   [uds,~,di] = unique({E.dataset},'stable');
   for dj = 1:numel(uds)
     Ed = E(di==dj); Sd = S(strcmp({S.dataset},uds{dj}));
-    sites = unique({Ed.site},'stable');
-    if numel(sites) > 1, sites = [sites {'all'}]; end %#ok<AGROW>
-    for sj = 1:numel(sites)
-      if strcmp(sites{sj},'all'), Es = Ed; Ss = Sd;
-      else, Es = Ed(strcmp({Ed.site},sites{sj})); Ss = Sd(strcmp({Sd.site},sites{sj}));
+    ke = cellfun(keyOf,{Ed.(by)},'UniformOutput',false); ks = cellfun(keyOf,{Sd.(by)},'UniformOutput',false);
+    labels = unique([ke{:}],'stable');
+    if numel(labels) > 1, labels = [labels {'all'}]; end %#ok<AGROW>
+    for sj = 1:numel(labels)
+      if strcmp(labels{sj},'all'), Es = Ed; Ss = Sd;
+      else
+        Es = Ed(cellfun(@(k) any(strcmp(k,labels{sj})),ke)); 
+        Ss = Sd(cellfun(@(k) any(strcmp(k,labels{sj})),ks));
       end
       [usub,ui] = unique({Es.participant_id});
-      q = struct('project',project,'dataset',uds{dj},'site',sites{sj}, ...
-        'subjects',numel(usub),'sessions',numel(Es),'sessions_per_subject',numel(Es)/numel(usub), ...
-        'scans',numel(Ss),'scans_per_session',numel(Ss)/numel(Es));
+      q = struct('project',project,'dataset',uds{dj},'site','','study','', ...
+        'subjects',numel(usub),'sessions',numel(Es),'sesPsub',numel(Es)/numel(usub), ...
+        'scans',numel(Ss),'scanPses',numel(Ss)/numel(Es));
+      q.(by) = labels{sj}; q.(other) = listText({Es.(other)});
       for tj = 1:numel(types)
-        q.([tnam{tj} '_per_subject']) = sum(strcmp({Ss.type},types{tj})) / numel(usub);
+        q.([tnam{tj} 'Psub']) = sum(strcmp({Ss.type},types{tj})) / numel(usub);
       end
       age = [Es(ui).age];
       sex = {Es(ui).sex}; sex = sex(~cellfun('isempty',sex)); % subjects with known sex
       if isempty(sex), q.males = nan; else, q.males = 100 * mean(strcmpi(sex,'M')); end
+      [q.NC_n,q.PAT_n,q.PAT_group] = groupCounts({Es(ui).group});
       q.age_mean = mean(age,'omitnan'); q.age_std = std(age,'omitnan');
       if sum(~isnan(age)) < 2, q.age_std = nan; end
       q.age_min  = minValue(age); q.age_max = maxValue(age);
@@ -482,17 +520,55 @@ function Q = projectRecords(S,E,project,types,tnam)
   end
 end
 % =========================================================================
-function [cols,desc] = scanColumns(type)
-%scanColumns. Columns of the scan tables with their description (with the
-%  tissue volumes of the segmentation for anat, DTI measures for dwi, and
-%  rs-fMRI measures for func types, '' for the table of all scans).
+function [nc,np,pg] = groupCounts(g)
+%groupCounts. Number of normal controls nc (group NC of the phenotype
+%  dictionary or no group) and of patients np (other groups) of the groups
+%  g of the subjects, and the patient groups pg (sorted, separated by ;).
+  g  = strtrim(g);
+  ic = strcmpi(g,'NC') | cellfun('isempty',g);
+  nc = nnz(ic); np = nnz(~ic); pg = listText(g(~ic));
+end
+% =========================================================================
+function k = keyList(v,by)
+%keyList. Keys of the value v of a session or scan for the rows of the
+%  project table (see projectRecords): the site, or the studies (separated
+%  by ;, 'none' without study).
+  if strcmp(by,'site'), k = {v}; return; end
+  k = strtrim(strsplit(char(v),';')); k = k(~cellfun('isempty',k));
+  if isempty(k), k = {'none'}; end
+end
+% =========================================================================
+function s = listText(v)
+%listText. Sorted unique non-empty values of v (several in a value
+%  separated by ;) as text separated by ;.
+  v = strtrim(strsplit(strjoin(v,';'),';')); v = unique(v(~cellfun('isempty',v)));
+  s = strjoin(v,';');
+end
+% =========================================================================
+function g = columnGroups(cols,G)
+%columnGroups. Group labels of the columns cols (group header of the Excel
+%  file, see cat_io_xls) by the first matching regular expression of the
+%  list G ({label, expression; ...}), '' without.
+  g = repmat({''},1,numel(cols));
+  for gi = size(G,1):-1:1
+    g(~cellfun('isempty',regexp(cols,G{gi,2},'once'))) = G(gi,1);
+  end
+end
+% =========================================================================
+function [cols,desc,grp] = scanColumns(type)
+%scanColumns. Columns of the scan tables with their description and group
+%  (group header of the Excel file) with the tissue volumes of the
+%  segmentation for anat, DTI measures for dwi, and rs-fMRI measures for
+%  func types ('' for the table of all scans).
   C = {
     'participant_id'      'BIDS label of the subject'
     'session_id'          'BIDS label of the session'
     'dataset'             'BIDS (protocol) directory of the scan'
+    'study'          'study of the session (studyName of the phenotypic tables, e.g. the sub-study of the study directory, several separated by ;)'
     'site'                'site (abbreviation of the site dictionary)'
     'age'                 'age at the session in years'
     'sex'                 'sex of the participant (M, F, O)'
+    'group'          'participant group (participantGroup of the phenotypic tables, e.g. NC or MDD)'
     'datatype'            'BIDS datatype (anat, func, dwi, fmap, perf)'
     'suffix'              'BIDS suffix'
     'entities'            'further BIDS entities besides sub, ses, task, and acq (e.g. dir-AP_part-phase)'
@@ -590,17 +666,42 @@ function [cols,desc] = scanColumns(type)
       }];
   end
   cols = C(:,1)'; desc = C(:,2)';
+  grp  = columnGroups(cols,{
+    'participant information' '^(participant_id|session_id|dataset|study|site|age|sex|group)$'
+    'scan'                '^(datatype|suffix|entities|type|filename|series)$'
+    'protocol test'       '^(protocol.*|PFM|PFR)$'
+    'quality ratings'     '^(SQR|BSM|WSM|ISR|NSR|RES)$'
+    'quality measures'    '_value$'
+    'coverage and alignment' '^(BBM|BBR|Dice_scanner|repositioned|PRM|PRR)$'
+    'session orientation' '^(OTM|ORM|OTR|ORR|SOR)$'
+    'scanner'             '^(manufacturer|model|field_strength|software)$'
+    'acquisition'         '^(TR|TE|TI|FA|MB)$'
+    'image'               '^(dim_.|volumes|vox_.)$'
+    'segmentation'        '^(TIV|GMV|WMV|CSFV|rGMV|rWMV|rCSFV|NCR|TPMll)$'
+    'DTI'                 '^(FA_WM|MD_WM|AD_WM|RD_WM|MD_WM_peakwidth|MD_brain|DWI_outliers)$'
+    'rs-fMRI'             '^(FD_.*|DVARS|tSNR|FDR|TNR|GCOR|FC_.*|segregation)$'
+    'processing'          '^(pplevel|T1w_other|Dice_T1w)$'
+    });
 end
 % =========================================================================
-function [cols,desc] = sessionColumns(types,tnam)
-%sessionColumns. Columns of the session table with their description.
+function [cols,desc,grp] = sessionColumns(types,tnam,order)
+%sessionColumns. Columns of the session table with their description and
+%  group (group header of the Excel file), where the columns of the scan
+%  types are ordered by scan type (order 1: T1w_n, T1w_SQR, T1w_PFR, T2w_n,
+%  ...) or by measure (order 2, default: scans, T1w_n, T2w_n, ..., PFR,
+%  T1w_PFR, ..., SQR, T1w_SQR, ...), see opts.sessionorder.
+  if nargin < 3, order = 2; end
   C = {
     'participant_id' 'BIDS label of the subject'
     'session_id'     'BIDS label of the session'
     'dataset'        'BIDS (protocol) directory'
+    'study'          'study of the session (studyName of the phenotypic tables, e.g. the sub-study of the study directory, several separated by ;)'
     'site'           'site (abbreviation of the site dictionary)'
     'age'            'age at the session in years'
     'sex'            'sex of the participant (M, F, O)'
+    'NC_n'           '1 for normal controls (participantGroup NC of the phenotypic tables or no group)'
+    'PAT_n'          '1 for patients (other participant groups)'
+    'PAT_group'      'participant group of the patients (participantGroup of the phenotypic tables, e.g. MDD)'
     'scans'          'number of scans of the session'
     'PFR'            'combined protocol fit rating: worst PFR of the scans (marks 0.5-10.5)'
     'SQR'            'combined quality rating: power mean of the best SQR of each scan type (marks)'
@@ -645,44 +746,95 @@ function [cols,desc] = sessionColumns(types,tnam)
     'bold_QMZ'            'sample homogeneity of the connectivity matrix: quartic mean Z-score of the connections (high values: atypical connectivity)'
     }];
   cols = C(:,1)'; desc = C(:,2)';
+  T1wm = '^T1w_(TIV|GMV|WMV|CSFV|rGMV|rWMV|rCSFV)$';
+  G0 = {
+    'participant information' '^(participant_id|session_id|dataset|study|site|age|sex|group|NC_n|PAT_n|PAT_group)$'};
+  G1 = {
+    'T1w measurements'    T1wm
+    'T1w sample'          '^T1w_(.+_z|QMZ)$'
+    'DTI'                 '^dwi_(FA_WM|MD_WM|MD_WM_peakwidth|FA_WM_z|QMZ)$'
+    'mixed DTI'           '^dwi_mix_'
+    'rs-fMRI'             '^bold_'
+    'processing'          '^T1w_other$'};
+  if order == 2 
+    % by measure: number of scans, protocol fit, and quality of the session
+    % and of the scan types, further session ratings, and the measures
+    G = [G0; {
+      'number of scans'     '^(scans|.+_n)$'
+      'protocol fit (PFR)'  '^(.+_)?PFR$'
+      'quality (SQR)'       '^(.+_)?SQR$'
+      'further session ratings' '^(SOR|BBR|PRR)$'}; G1];
+  else
+    % by scan type: session ratings and the number, quality, and protocol
+    % fit of each scan type
+    G = [G0; {'session quality ratings' '^(scans|PFR|SQR|SOR|BBR|PRR)$'}; ...
+      [strcat(tnam(:),' quality ratings') strcat('^',tnam(:),'_(n|SQR|PFR)$')]; G1];
+  end
+  % columns in the order of the groups
+  grp = columnGroups(cols,G);
+  [~,gi] = ismember(grp,G(:,1)); gi(gi == 0) = size(G,1) + 1;
+  [~,o] = sortrows([gi(:) (1:numel(cols))']);
+  cols = cols(o); desc = desc(o); grp = grp(o);
 end
 % =========================================================================
-function [cols,desc] = projectColumns(types,tnam)
-%projectColumns. Columns of the project table with their description.
-  C = {
+function [cols,desc,grp] = projectColumns(types,tnam,by)
+%projectColumns. Columns of the project table (by 'site', default) or of
+%  the study table (by 'study') with their description and group (group
+%  header of the Excel file).
+  if nargin < 3, by = 'site'; end
+  K = {
+    'site'     'site (abbreviation of the site dictionary, all - all sites of the dataset)'
+    'study'    'study (studyName of the phenotypic tables, i.e. the sub-study of the study directory, none - sessions without study, all - all studies of the dataset)'};
+  L = {
+    'site'     'sites of the study'
+    'study'    'studies of the site (separated by ;)'};
+  if strcmp(by,'site'), K = [K(1,:); L(2,:)]; else, K = [K(2,:); L(1,:)]; end
+  C = [{
     'project'              'project (output subdirectory)'
-    'dataset'              'BIDS (protocol) directory'
-    'site'                 'site (abbreviation of the site dictionary, all - all sites of the dataset)'
+    'dataset'              'BIDS (protocol) directory'}; K; {
     'subjects'             'number of subjects'
     'sessions'             'number of sessions'
-    'sessions_per_subject' 'average number of sessions per subject'
+    'sesPsub'              'average number of sessions per subject'
     'scans'                'number of scans'
-    'scans_per_session'    'average number of scans per session'
-    };
+    'scanPses'             'average number of scans per session'
+    }];
   for ti = 1:numel(types)
-    C = [C; {[tnam{ti} '_per_subject'] sprintf('average number of %s scans per subject',types{ti})}]; %#ok<AGROW>
+    C = [C; {[tnam{ti} 'Psub'] sprintf('average number of %s scans per subject',types{ti})}]; %#ok<AGROW>
   end
   C = [C; {
+    'NC_n'     'number of normal controls (subjects of the participantGroup NC of the phenotypic tables or without group)'
+    'PAT_n'    'number of patients (subjects of other participant groups)'
+    'PAT_group' 'participant groups of the patients (separated by ;)'
     'males'    'percentage of male subjects (of the subjects with known sex)'
     'age_mean' 'mean age in years (first session of each subject)'
     'age_std'  'standard deviation of the age in years'
     'age_min'  'minimum age in years'
     'age_max'  'maximum age in years'
-    'SQR'      'median combined quality rating of the sessions (marks)'
     'PFR'      'median combined protocol fit rating of the sessions (marks)'
-    'SOR'      'median session orientation rating (marks)'
     'PCP'      'protocol conformity percentage (PCP): percentage of protocol conform scans'
+    'SOR'      'median session orientation rating (marks)'
+    'SQR'      'median combined quality rating of the sessions (marks)'
     'color'    ['color of the site (RGB hex) of the site dictionary (Color of the scanner or of its city, scanners ' ...
                 'with the same color differ in brightness, n/a if not defined), see siteColors of cat_io_dcm2bids_protocols']
     }];
+  if ~strcmp(by,'site'), C(strcmp(C(:,1),'color'),:) = []; end
   cols = C(:,1)'; desc = C(:,2)';
+  grp  = columnGroups(cols,{
+    'project'       '^(project|dataset|site|study)$'
+    'numbers'       '^(subjects|sessions|sesPsub|scans|scanPses|.+Psub)$'
+    'demographics'  '^(males|NC_n|PAT_n|PAT_group|age_.*)$'
+    'ratings'       '^(SQR|PFR|SOR|PCP)$'
+    'site'          '^color$'});
 end
 % =========================================================================
-function X = writeReport(Ptable,R,cols,desc,fmt)
+function X = writeReport(Ptable,R,cols,desc,fmt,grp,hide)
 %writeReport. Write the records R with the columns cols as table and the
 %  description of the columns as JSON file (BIDS style, with the rating
-%  scale of the marks). The table X (name, data, and the columns of the
-%  ratings) is the sheet of the Excel file (see writeWorkbook).
+%  scale of the marks). The table X (name, data, the columns of the
+%  ratings, the group of each column, and the hidden columns hide) is the
+%  sheet of the Excel file (see writeWorkbook).
+  if nargin < 6, grp = {}; end
+  if nargin < 7, hide = {}; end
   T = cols;
   for ri = 1:numel(R)
     T(end+1,:) = cellfun(@(c) R(ri).(c),cols,'UniformOutput',false); %#ok<AGROW>
@@ -695,33 +847,48 @@ function X = writeReport(Ptable,R,cols,desc,fmt)
   D.RatingScale = ['Ratings are school marks from 0.5 (best) to 10.5 (worst), i.e. 1 very good, ' ...
     '2 good, 3 satisfactory, 4 sufficient, 5 critical, 6 unacceptable. Missing values are n/a.'];
   cat_io_dcm2bids_helper('writeJSON',spm_file(Ptable,'ext','.json'),D);
-  X = struct('name',spm_file(Ptable,'basename'),'data',{T},'marks',{cols(contains(desc,'(marks'))});
+  X = struct('name',spm_file(Ptable,'basename'),'data',{T},'marks',{cols(contains(desc,'(marks'))}, ...
+    'groups',{grp},'hide',{hide});
 end
 % =========================================================================
-function writeWorkbook(P,X,mode,scol)
+function writeWorkbook(P,X,mode,scol,used)
 %writeWorkbook. Excel file P of the report tables X (one sheet per table,
 %  see writeReport and cat_io_xls) with the colors of the ratings as in the
 %  report figure (mode 'fixed', see opts.reportxlsx) or as color scale
 %  (mode 'scale', conditional formatting, e.g. of Google Sheets), the
 %  colors of the protocol status and of the sites (color column of the
 %  project table), empty cells for missing values, and a last sheet with
-%  the abbreviations of the tables and renderings (see abbreviations;
-%  mode 'none' - no file). The columns alternate white and 5% gray, the
-%  header and the first columns (project 3, sessions and scans 2: subject
-%  and session) are bold, 10% gray, and frozen, the rows alternate white
-%  and 5% gray, numbers have 3 significant digits (ages one decimal), and
+%  the abbreviations of the tables and renderings (see abbreviations, only
+%  the abbreviations of the columns for used = 1; mode 'none' - no file).
+%  The header rows (group header of the columns and column names) and the
+%  first columns (project and studies 3, sessions and scans 2: subject and
+%  session) are bold, 15% and 10% gray, and frozen, the rows alternate
+%  white and 5% gray (also empty cells), the hidden columns of X are
+%  hidden, numbers have 3 significant digits (ages one decimal), and
 %  further columns have light colors (see sheetColors): the sites (light
 %  colors of the sites scol, map of the site label to RGB hex, see 
 %  writeReportTables; color column of the project table: full color), the
-%  sex, and the protocol status with its deviations (text colors).
+%  sex, the patient groups (PAT_group), the protocol status with its
+%  deviations (text colors), the
+%  measures with z-scores by the color of their z-score (e.g. T1w_TIV by
+%  T1w_TIV_z), and the acquisition and image parameters (TR, TE, TI, FA, MB,
+%  dim, volumes, vox) of scans with protocol green (as the protocol) or red
+%  (deviation of the protocol, see deviatingColumns).
   if exist(P,'file'), delete(P); end
   if ~ismember(mode,{'fixed','scale'}), return; end
   if nargin < 4, scol = containers.Map('KeyType','char','ValueType','char'); end
+  if nargin < 5, used = 0; end
   stat = {'conform','semiconform','nonconform'; 1,3,5.5};      % ratings of the status colors (as the report figure)
   mc   = min(1,max(0,cat_io_colormaps('marks+',40)));          % (colors of the marks, see markColor of cat_io_xls)
   stat(3,:) = cellfun(@(m) sprintf('%02X%02X%02X',round(255 * 0.8 * mc(min(size(mc,1)-3,max(1,floor(m/9.5*size(mc,1)))),:))), ...
     stat(2,:),'UniformOutput',false);                          % (20% darker text colors)
   sexc = {'M','F'; 'BDD7EE','F6C6C2'};                         % light blue and red of the sex
+  [zmap,zlim] = zColors;                                       % colors of the z-scores
+  pg   = cellfun(@(d) d(2:end,strcmp(d(1,:),'PAT_group')),{X.data},'UniformOutput',false); % patient groups
+  pg   = pg(~cellfun('isempty',pg)); pg = vertcat(pg{:}); pg = unique(pg(cellfun(@(v) ischar(v) && ~isempty(v),pg)));
+  pgc  = 0.3 * lines(max(1,numel(pg))) + 0.7;                  % light colors of the patient groups
+  acq  = {'TR','TE','TI','FA','MB','dim_x','dim_y','dim_z','volumes','vox_x','vox_y','vox_z'}; % (see deviatingColumns)
+  acqc = {'C6E5C5','F4C2BD'};                                  % light green (protocol) and red (deviation)
   C    = {X.data};
   for xi = 1:numel(C)
     for k = find(strcmp(C{xi}(1,:),'site'))
@@ -759,17 +926,52 @@ function writeWorkbook(P,X,mode,scol)
         if ischar(h) && ~isempty(regexp(h,'^#[0-9A-Fa-f]{6}$','once')), C{xi}{r,k} = ['\cellcolor[HTML]{' h(2:end) '}' h]; end
       end
     end
+    % patient groups (light color of each group)
+    for k = find(strcmp(C{xi}(1,:),'PAT_group'))
+      for r = 2:size(C{xi},1)
+        i = find(strcmp(pg,X(xi).data{r,k}),1);
+        if ~isempty(i), C{xi}{r,k} = sprintf('\\cellcolor[HTML]{%02X%02X%02X}%s',round(255*pgc(i,:)),X(xi).data{r,k}); end
+      end
+    end
+    % measures with the colors of their z-scores (e.g. T1w_TIV of T1w_TIV_z)
+    for kz = find(~cellfun('isempty',regexp(C{xi}(1,:),'_z$','once')))
+      k = find(strcmp(C{xi}(1,:),C{xi}{1,kz}(1:end-2)),1);
+      for r = 2:size(C{xi},1)*~isempty(k)
+        z = X(xi).data{r,kz}; v = X(xi).data{r,k};
+        if isnumeric(z) && isscalar(z) && isfinite(z) && isnumeric(v) && isscalar(v) && isfinite(v)
+          c = interp1(linspace(zlim(1),zlim(2),size(zmap,1)),zmap,min(zlim(2),max(zlim(1),z)));
+          C{xi}{r,k} = sprintf('\\cellcolor[HTML]{%02X%02X%02X}%.15g',round(255*c),v);
+        end
+      end
+    end
+    % acquisition and image parameters of scans with protocol: green as the
+    % protocol, red for deviations of the protocol (see deviatingColumns)
+    hdr = X(xi).data(1,:);
+    kp  = find(strcmp(hdr,'protocol'),1); kd = find(strcmp(hdr,'protocol_deviations'),1);
+    [ka,ki] = ismember(acq,hdr); ka = acq(ka); ki = ki(ki > 0);
+    for r = 2:size(C{xi},1)*~(isempty(kp) || isempty(kd) || isempty(ki))
+      pr = X(xi).data{r,kp};
+      if ~(ischar(pr) && ~isempty(pr)), continue; end
+      bad = deviatingColumns(X(xi).data{r,kd},hdr,X(xi).data(r,:));
+      for ai = 1:numel(ki)
+        v = X(xi).data{r,ki(ai)};
+        if ~(isnumeric(v) && isscalar(v) && isfinite(v)), continue; end
+        C{xi}{r,ki(ai)} = sprintf('\\cellcolor[HTML]{%s}%.15g',acqc{1+any(strcmp(bad,ka{ai}))},v);
+      end
+    end
   end
   % abbreviations of the tables and renderings (last sheet)
-  C{end+1} = abbreviations; 
+  A = abbreviations;
+  if used, A = usedAbbreviations(A,cellfun(@(d) d(1,:),{X.data},'UniformOutput',false)); end
+  C{end+1} = A; 
   R = cell(1,numel(C)); fix = ones(1,numel(C)); 
   for xi = 1:numel(X)
     R{xi} = sheetColors(X(xi).data,X(xi).marks);
-    if strcmp(X(xi).name,'project'), fix(xi) = 3; else, fix(xi) = 2; end
+    if any(strcmp(X(xi).name,{'project','studies'})), fix(xi) = 3; elseif ~strcmp(X(xi).name,'study_info'), fix(xi) = 2; end
   end
   age = struct('cols',{{'age','age_mean','age_std','age_min','age_max'}},'format','0.0'); % (ages with one decimal)
-  opt = struct('sheet',[{X.name} {'abbreviations'}],'fixcols',num2cell(fix),'colorscale',R, ...
-    'colformat',age,'colormode',mode);
+  opt = struct('sheet',[{X.name} {'abbreviations'}],'groups',[{X.groups} {{}}],'hide',[{X.hide} {{}}], ...
+    'fixcols',num2cell(fix),'colorscale',R,'colformat',age,'colormode',mode);
   try
     cat_io_xls(P,C,opt);
     fprintf('  Report Excel file: %s\n',P);
@@ -781,32 +983,166 @@ end
 function R = sheetColors(T,marks)
 %sheetColors. Color rules of the columns of a sheet with the table T (header
 %  and rows, see colorscale of cat_io_xls): ratings (marks) green-yellow-red
-%  as the HTML tables (empty: white), age blue (0) - white (50) - red (100
-%  years), z-scores blue (-3) - white - red (+3), percentage of males red
-%  (0) - white (50) - blue (100), and numbers of subjects,
-%  sessions, and scans (more is better) white (0) - yellow (maximum of the
-%  column, of the project table without the rows of all sites), i.e. light
-%  colors (the sex and protocol status are colored as text cells, see
-%  writeWorkbook).
+%  as the HTML tables (empty: stripes of the rows), age blue (0) - white
+%  (50) - red (100 years), z-scores blue (-4) - white - red (+4, see 
+%  zColors), percentage of males red (0) - white (50) - blue (100), 
+%  protocol conformity percentage red (0) - yellow (50) - green (100, as
+%  the ratings), and numbers of subjects, sessions, and scans (more is
+%  better) white (0) - yellow (maximum of the column, of the project and
+%  study table without the rows of all sites or studies), i.e. light
+%  colors besides the ratings (the sex and protocol status are colored as
+%  text cells, see writeWorkbook).
   hdr = T(1,:);
   bwr = [158 195 240; 255 255 255; 242 166 160] / 255; % light blue-white-red
+  [zmap,zlim] = zColors;
+  pcp = [227 93 79; 244 216 76; 108 192 106] / 255;    % red-yellow-green of the ratings
   R = struct('cols',{marks, ...
                      hdr(~cellfun('isempty',regexp(hdr,'^age(_mean|_min|_max)?$','once'))), ...
                      hdr(~cellfun('isempty',regexp(hdr,'_z$','once'))), ...
-                     {'males'}}, ...
-             'map',  {'ratings',bwr,bwr,flipud(bwr)}, ...
-             'lim',  {[],[0 100],[-3 3],[0 100]}, ...
-             'empty',{'FFFFFF','','',''});
+                     {'males'}, {'PCP'}}, ...
+             'map',  {'ratings',bwr,zmap,flipud(bwr),pcp}, ...
+             'lim',  {[],[0 100],zlim,[0 100],[0 100]}, ...
+             'empty',{'','','','',''});
   % numbers (one rule per column with the maximum of the rows of the sites)
   cnt  = find(~cellfun('isempty',regexp(hdr, ...
-    '^(subjects|sessions|scans|sessions_per_subject|scans_per_session|.+_per_subject|.+_n|dwi_mix_scans)$','once')));
+    '^(subjects|sessions|scans|sesPsub|scanPses|.+Psub|.+_n|dwi_mix_scans)$','once')));
   rows = 2:size(T,1); 
-  sc   = find(strcmp(hdr,'site'),1);
-  if any(strcmp(hdr,'project')) && ~isempty(sc), rows = rows(~strcmp(T(rows,sc),'all')); end
+  sc   = find(ismember(hdr,{'site','study'}));
+  if any(strcmp(hdr,'project')) && ~isempty(sc), rows = rows(~any(strcmp(T(rows,sc),'all'),2)); end
   for k = cnt
     x = T(rows,k); x = [x{cellfun(@(v) isnumeric(v) && isscalar(v),x)}];
     R(end+1) = struct('cols',{hdr(k)},'map',[1 1 1; 1 230/255 128/255],'lim',[0 max([x(isfinite(x)) 0])],'empty',''); %#ok<AGROW>
   end
+end
+% =========================================================================
+function bad = deviatingColumns(dv,hdr,row)
+%deviatingColumns. Columns of the acquisition and image parameters of the
+%  scan row (values of the columns hdr) that deviate from the protocol by
+%  the deviations dv (protocol_deviations: "field: scan value (protocol 
+%  value); ..."): TR, TE, TI, FA, MB, volumes, the image matrix dim of the
+%  matrix fields (the axis with the scan value, otherwise x and y for the
+%  in-plane fields and z for the slices), and the voxel size vox (axes of
+%  the VoxelSize that differ, the axis with the scan value of the slice
+%  thickness or spacing, otherwise z).
+  bad = {};
+  if ~ischar(dv) || isempty(dv), return; end
+  D = regexp(dv,'(?:^|; )(\w+): ([^;]*?) \(([^;]*)\)','tokens');
+  val = @(c) cellValue(hdr,row,c);
+  near = @(a,b) isfinite(a) && abs(a - b) <= 1e-3 * max(1,abs(b));
+  one  = {'RepetitionTime','TR'; 'EchoTime','TE'; 'InversionTime','TI'; 'FlipAngle','FA'; ...
+          'MultibandAccelerationFactor','MB'; 'NumberOfVolumes','volumes'};
+  dim  = {'dim_x','dim_y','dim_z'}; vox = {'vox_x','vox_y','vox_z'};
+  for di = 1:numel(D)
+    f = D{di}{1}; x = str2double(strsplit(strtrim(D{di}{2}))); p = str2double(strsplit(strtrim(D{di}{3})));
+    i = find(strcmp(one(:,1),f),1);
+    if ~isempty(i), bad{end+1} = one{i,2}; continue; end %#ok<AGROW>
+    switch f
+      case {'ReconMatrixPE','BaseResolution','AcquisitionMatrixPE','NumberOfSlices'}
+        m = cellfun(@(c) near(val(c),x(1)),dim);
+        if ~any(m), m = [~strcmp(f,'NumberOfSlices')*[1 1] strcmp(f,'NumberOfSlices')]; end
+        bad = [bad dim(logical(m))]; %#ok<AGROW>
+      case 'VoxelSize'
+        if numel(x) == 3 && numel(p) == 3, m = abs(x - p) > 1e-3 * max(1,abs(p)); else, m = true(1,3); end
+        bad = [bad vox(m)]; %#ok<AGROW>
+      case {'SliceThickness','SpacingBetweenSlices'}
+        m = cellfun(@(c) near(val(c),x(1)),vox); if ~any(m), m = [false false true]; end
+        bad = [bad vox(m)]; %#ok<AGROW>
+    end
+  end
+end
+% =========================================================================
+function v = cellValue(hdr,row,c)
+%cellValue. Numeric value of the column c of the row (NaN if not available).
+  v = nan; k = find(strcmp(hdr,c),1);
+  if ~isempty(k) && isnumeric(row{k}) && isscalar(row{k}), v = double(row{k}); end
+end
+% =========================================================================
+function [map,lim] = zColors
+%zColors. Colormap of the z-scores (blue - white - red) and its limits.
+  map = [91 155 213; 255 255 255; 224 102 102] / 255; lim = [-4 4];
+end
+% =========================================================================
+function X = studyInfo(St,E)
+%studyInfo. Sheet of the study information of the Excel file (not as 
+%  table, e.g. the e-mails of the authors): the project (study JSON of the
+%  study directory St, see cat_io_dcm2bids_study) and its studies of the
+%  sessions E (sub-studies or studyName of the tables) with the number of
+%  subjects, controls, patients, and sessions, the patient groups and the
+%  sites (centres) of the sessions, and the main fields of the study JSONs
+%  (with the Contact that is not part of the dataset_description.json;
+%  empty without study directory).
+  X = struct('name',{},'data',{},'marks',{},'groups',{},'hide',{});
+  if isempty(St.dir), return; end
+  F = {'Name','Contact','Authors','EthicsApprovals','Funding','ReferencesAndLinks','License','DatasetDOI'};
+  T = [{'study','level','sites','subjects','NC_n','PAT_n','PAT_group','sessions'} F];
+  ks = cellfun(@(v) keyList(v,'study'),{E.study},'UniformOutput',false);
+  names = unique([ks{:}]); names(strcmp(names,'none')) = [];
+  L = [{St.name,'project',St.study}; cell(numel(names),3)];
+  for ni = 1:numel(names)
+    si = find(strcmpi({St.substudies.name},names{ni}),1); Pj = '';
+    if ~isempty(si), Pj = St.substudies(si).study; end
+    L(ni+1,:) = {names{ni},'study',Pj};
+  end
+  for li = 1:size(L,1)
+    if li == 1, in = true(1,numel(E)); else, in = cellfun(@(k) any(strcmp(k,L{li,1})),ks); end
+    J = struct(); if ~isempty(L{li,3}), J = readJSON(L{li,3}); end
+    v = cell(1,numel(F));
+    for fi = 1:numel(F)
+      v{fi} = '';
+      if isfield(J,F{fi}) && (ischar(J.(F{fi})) || iscellstr(J.(F{fi}))) %#ok<ISCLSTR>
+        v{fi} = strjoin(strtrim(cellstr(J.(F{fi}))),'; ');
+      end
+    end
+    [usub,ui] = unique({E(in).participant_id}); Ei = E(in);
+    [nc,np,pg] = groupCounts({Ei(ui).group});
+    T(end+1,:) = [L(li,1:2) {listText({Ei.site}) numel(usub) nc np pg nnz(in)} v]; %#ok<AGROW>
+  end
+  X = struct('name','study_info','data',{T},'marks',{{}},'groups',{{}},'hide',{{}});
+end
+% =========================================================================
+function writeOverview(P,X,mode,scol,tnam)
+%writeOverview. Short public Excel file P of the report sheets X: the
+%  project and the studies without their hidden columns, the study 
+%  information, the sessions with the participant information (NC_n,
+%  PAT_n, and PAT_group as group, see groupCounts) and the
+%  protocol fit (PFR) and quality ratings (SQR) of the session and of the
+%  typical scan types (tnam), and the abbreviations of these columns (see
+%  writeWorkbook).
+  O  = X(ismember({X.name},{'project','studies','study_info'}));
+  for oi = 1:numel(O)
+    k = ~ismember(O(oi).data(1,:),O(oi).hide);
+    O(oi).data = O(oi).data(:,k); O(oi).hide = {};
+    if ~isempty(O(oi).groups), O(oi).groups = O(oi).groups(k); end
+  end
+  Xs = X(strcmp({X.name},'sessions'));
+  if ~isempty(Xs)
+    pc   = {'participant_id','session_id','dataset','study','age','sex','NC_n','PAT_n','PAT_group'};
+    cols = [pc {'PFR'} strcat(tnam(:)','_PFR') {'SQR'} strcat(tnam(:)','_SQR')];
+    [ok,k] = ismember(cols,Xs.data(1,:)); cols = cols(ok); k = k(ok);
+    grp  = repmat({'participant information'},1,numel(cols));
+    grp(~cellfun('isempty',regexp(cols,'PFR$','once'))) = {'protocol fit (PFR)'};
+    grp(~cellfun('isempty',regexp(cols,'SQR$','once'))) = {'quality (SQR)'};
+    Xs.data = Xs.data(:,k); Xs.marks = intersect(Xs.marks,cols); Xs.groups = grp; Xs.hide = {};
+    O = [O Xs];
+  end
+  writeWorkbook(P,O,mode,scol,1);
+end
+% =========================================================================
+function A = usedAbbreviations(A,names)
+%usedAbbreviations. Abbreviations of the table A (with header) that are
+%  used in the column names (cell of the names of each sheet): a part of a
+%  name separated by _ (case-insensitive), or for abbreviations with three
+%  or more characters within a name (e.g. Psub of T1wPsub), with the marks
+%  and BIDS.
+  names = [names{:}];
+  tok   = lower(unique([names regexp(strjoin(names,'_'),'_','split')]));
+  keep  = true(size(A,1),1);
+  for ai = 2:size(A,1)
+    p = strsplit(A{ai,1},'/');
+    keep(ai) = any(strcmp(A{ai,1},{'marks','BIDS'})) || any(ismember(lower(p),tok)) || ...
+      any(cellfun(@(q) numel(q) >= 3 && any(contains(names,q)),p));
+  end
+  A = A(keep,:);
 end
 % =========================================================================
 function A = abbreviations
@@ -826,6 +1162,12 @@ function A = abbreviations
     'PFM'    'protocol fit measure: weighted number of deviations from the closest protocol' 'protocols'
     'PFR'    'protocol fit rating (conform < 1.5, nonconform > 4.5)' 'protocols, renderings (header)'
     'PCP'    'protocol conformity percentage: percentage of protocol conform scans' 'project'
+    'Psub'   'per subject (sesPsub: sessions per subject, T1wPsub: T1w scans per subject)' 'project'
+    'Pses'   'per session (scanPses: scans per session)' 'project'
+    'study'  'study of the session: studyName of the phenotypic tables, i.e. the sub-study of the study directory (several separated by ;, see study_info)' 'participant'
+    'group'  'participant group: participantGroup of the phenotypic tables (e.g. NC - normal controls, MDD - major depressive disorder)' 'participant'
+    'NC'     'normal controls (participant group NC or no group, NC_n: number of normal controls)' 'participant, project'
+    'PAT'    'patients: subjects of the other participant groups (PAT_n: number, PAT_group: their groups)' 'project'
     'BBM'    'brain coverage: missing coverage in percent of the expected coverage' 'ratings'
     'BBR'    'brain coverage rating' 'ratings, renderings (OQ)'
     'PRM'    'phase-encoding reversal measure: correlation with the scan of opposite phase-encoding direction' 'ratings'

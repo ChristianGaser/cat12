@@ -165,8 +165,8 @@ function writeReadme(type,Pdir,job,level)
         'protocol, private fields). The PatientID has to be a pseudonym!'
         'Anonymized (level 2): furthermore, the PatientID and PatientName are replaced by the BIDS subject label'
         '(site and number, e.g. 07SI30T00001) and the StudyID by the session label (time since the first session,'
-        'e.g. w0052), the dates of a session are shifted to the date of its label (first session of a subject at'
-        '1900-01-01, e.g. 1900-12-31 for w0052) and its times so that it starts at the center of its 3-hour interval'
+        'e.g. d00365), the dates of a session are shifted to the date of its label (first session of a subject at'
+        '1900-01-01, e.g. 1901-01-01 for d00365) and its times so that it starts at the center of its 3-hour interval'
         'of the day (01:30, 04:30, ..., 22:30, i.e. the timing of the scans and slices is kept), the birth date is'
         'shifted by the offset of the subject (on the 15th of the month), the UIDs are replaced by UIDs of the same length (also in private'
         'fields), the scanner and institution are replaced by the site label (siteID, manufacturer, and field'
@@ -182,7 +182,7 @@ function writeReadme(type,Pdir,job,level)
     case 'bids'
       txt = [{
         'BIDS export of catDCM2BIDS (https://bids.neuroimaging.io) with one BIDS dataset per subdirectory named by the'
-        sprintf('selected protocols (e.g. %s/BIDS-DZPG3T, BIDS-DZPG3T-nonconform for the export of all scans, BIDS without',b)
+        sprintf('selected protocols (%s/BIDS-<protocols>, BIDS-<protocols>-nonconform for the export of all scans, BIDS without',b)
         'protocols), or one dataset per set of protocols with protocol-specific subdirectories and "mismatch" for the scans'
         'of other protocols:'
         '  sub-<label>/ses-<label>/<datatype>/   images (NIfTI) and cleaned sidecars (JSON)'
@@ -216,8 +216,12 @@ function writeReadme(type,Pdir,job,level)
         '  protocols/<BIDSsubdir>/   generalized MRI protocols of the scans (<datatype>_<variant>.json, protocols.tsv)'
         '  render/<BIDSsubdir>/      rendered slices of the BIDS images (per image type, and per session: sessions-full PDF,'
         '                            session-overview and session-anat PNG)'
-        '  report_<BIDSsubdir>_<design>.pdf   report figure (one PDF per design, e.g. CAT_bright)'
-        '  report_<BIDSsubdir>.xlsx           report tables as Excel file (colored ratings, age, sex, and counts)'
+        '  report_<BIDSsubdir>_<design>.pdf   report figure overview (one PDF per design, e.g. CAT_bright)'
+        '  report_<BIDSsubdir>-sites_<design>.pdf    report figure pages of the sites'
+        '  report_<BIDSsubdir>-studies_<design>.pdf  report figure pages of the studies'
+        '  report_<BIDSsubdir>.xlsx           report tables as Excel file (colored ratings, age, sex, and counts,'
+        '                                     with the study information: authors, ethics, funding, and links)'
+        '  overview_<BIDSsubdir>.xlsx         short public overview (project, studies, study information, session ratings)'
         ''}; levelText(level); {
         ''
         'Can be removed: created again by the batch.'
@@ -241,16 +245,17 @@ function txt = levelText(level)
     case 1
       txt = {
         'PSEUDONYMIZED: subject labels with the site and the PatientID (has to be a pseudonym), session labels with the'
-        'scan date, acquisition time of the sessions with the full hour (acq_time of the sessions files, rounded'
-        'down, e.g. 2025-03-10T11:00:00 for 11:00 to 11:59), age with one decimal, defaced anatomical images, no'
-        'acquisition times in the NIfTI headers, i.e. intended for sharing according to the data protection rules of'
-        'the study.'};
+        'time since the first session of the subject (e.g. ses-d00000 and ses-d00365 one year later, the scan dates are'
+        'only in the private directory), acquisition time of the sessions with the date of the session label and the'
+        'full hour (acq_time of the sessions files, rounded down, e.g. 1900-12-31T11:00:00), age with one decimal,'
+        'defaced anatomical images, no acquisition times in the NIfTI headers, i.e. intended for sharing according to'
+        'the data protection rules of the study.'};
     otherwise
       txt = {
         'ANONYMIZED (for recipients without the key): subject labels with the site and a number (e.g.'
         'sub-07SI30T00001, site label without location: siteID of the site dictionary, manufacturer, and field'
-        'strength), session labels with the time since the first session of the subject (e.g. ses-w0000 and'
-        'ses-w0052 one year later, unit d-days, w-weeks, m-months, or y-years), acquisition time of the sessions'
+        'strength), session labels with the time since the first session of the subject (e.g. ses-d00000 and'
+        'ses-d00365 one year later, unit d-days, w-weeks, m-months, or y-years), acquisition time of the sessions'
         '(acq_time of the sessions files: date of the session label, first session at 1900-01-01, and the center of'
         'the 3-hour interval of the time of the day, e.g. 1900-12-31T10:30:00), age in years, defaced images of all'
         'scans, no acquisition times in the NIfTI headers, no scanner model and coils and only the type of the'

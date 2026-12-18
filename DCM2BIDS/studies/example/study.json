@@ -1,6 +1,7 @@
 {
   "_Description": "Example project description of catDCM2BIDS for the dataset_description.json of the BIDS dataset (see studies/template/study.json). The sub-study directory EX1 shows a study of the project.",
   "Name": "Example MRI study",
+  "Contact": "Jane Doe <jane.doe@uni-example.de>",
   "License": "CC-BY-4.0",
   "Authors": [
     "Jane Doe <jane.doe@uni-example.de>",

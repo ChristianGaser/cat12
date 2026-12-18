@@ -243,9 +243,10 @@ function out = cat_io_dcm2bids(job)
   % the BIDS labels, see siteRegistry in cat_io_dcm2bids_protocols)
   sites = cat_io_dcm2bids_protocols('siteRegistry',Pmdbdir,job.opts,sites); 
 
-  % numbers and date offsets of the subjects for the anonymization level 2
-  % (see cat_io_dcm2bids_anonymize)
-  if job.opts.anonymize > 1, anon = cat_io_dcm2bids_anonymize('registry',Pmdbdir); else, anon = []; end
+  % numbers and date offsets of the subjects for the anonymization levels 1
+  % and 2 (session labels with the time since the first session, see 
+  % cat_io_dcm2bids_anonymize)
+  if job.opts.anonymize > 0, anon = cat_io_dcm2bids_anonymize('registry',Pmdbdir); else, anon = []; end
 
   % level 2: scanners of this run without siteID (site label only with the
   % manufacturer and field strength, see setupSites in cat_io_dcm2bids_protocols)

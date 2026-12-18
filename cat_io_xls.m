@@ -16,12 +16,18 @@ function varargout = cat_io_xls(P,varargin)
 %         tables {C1,C2,...} for several sheets
 %  opt    options (one struct for all sheets or one per sheet)
 %   .sheet       sheet name (default 'Sheet<i>')
-%   .header      first row is the header (1, default: bold, 10% gray,
+%   .header      first row is the header (1, default: bold, 15% gray,
 %                frozen, and with filter) or not (0)
+%   .groups      group header (only with header): group label of each
+%                column (cell, '' for none) written as further header row
+%                above the header, where the label of consecutive columns
+%                with the same label is given once at its first visible
+%                column (e.g. {'subject','subject','ratings','ratings'})
+%   .hide        hidden columns (names of the header or numbers)
 %   .fixcols     number of the first columns that are frozen, bold, and
 %                10% gray (default 1, 0 - none), e.g. the labels of the rows
 %   .stripes     alternating row colors white and 5% gray (1, default) or
-%                not (0), below all other colors
+%                not (0), below all other colors (also of empty cells)
 %   .digits      displayed significant digits of numbers (default 3, e.g.
 %                9.07, 0.00222, and 214, without trailing zeros; 0 - Excel
 %                default), the values keep their full precision
@@ -62,7 +68,8 @@ function varargout = cat_io_xls(P,varargin)
 %  rating m). Text on dark cell colors is white.
 %
 %  Reading gives the cells of the sheet (name or number, default 1) as
-%  numbers (double), text (char), logicals, and empty cells ([]), where
+%  numbers (double), text (char), logicals, and empty cells ([], the group
+%  header is the first row if written with opt.groups), where
 %  numbers with a date format are given as text (yyyy-mm-dd, with HH:MM:SS
 %  for times), and the names of all sheets. Formulas are given by their
 %  last value. Formats and colors are not read.
@@ -100,7 +107,8 @@ function writeXLS(P,C,opt)
   if numel(opt) ~= ns, error('cat_io_xls:opt','One option struct or one per sheet (%d) expected.',ns); end
 
   % options of the sheets with unique sheet names
-  def   = struct('sheet','','header',1,'fixcols',1,'stripes',1,'digits',3,'colformat',[],'colorscale',[],'colormode','fixed');
+  def   = struct('sheet','','header',1,'groups',{{}},'hide',{{}},'fixcols',1,'stripes',1,'digits',3, ...
+    'colformat',[],'colorscale',[],'colormode','fixed');
   O     = repmat(def,1,ns);
   names = cell(1,ns);
   for si = 1:ns
@@ -193,6 +201,21 @@ function [S,txt] = sheetCells(C,O,M)
 %  the texts txt (in column order).
   [nr,nc] = size(C);
   if nr > 1048576 || nc > 16384, error('cat_io_xls:size','Table with %dx%d cells exceeds the size of a sheet.',nr,nc); end
+
+  % hidden columns and group header (row above the header with the label of
+  % each run of columns with the same group at its first visible column)
+  hn = {}; if O.header && nr > 0, hn = C(1,:); hn(~cellfun('isclass',hn,'char')) = {''}; end
+  hid = colIndex(O.hide,hn,nc); ngh = 0;
+  if O.header && nr > 0 && nc > 0 && ~isempty(O.groups)
+    g = reshape(cellstr(O.groups),1,[]); g(end+1:nc) = {''}; g = g(1:nc);
+    G = repmat({''},1,nc); k = 1;
+    while k <= nc
+      e = k; while e < nc && strcmp(g{e+1},g{k}), e = e + 1; end
+      v = setdiff(k:e,hid); if ~isempty(v) && ~isempty(g{k}), G{v(1)} = g{k}; end
+      k = e + 1;
+    end
+    C = [G; C]; nr = nr + 1; ngh = 1;
+  end
   kind = zeros(nr,nc,'uint8'); num = nan(nr,nc); T = cell(nr,nc); xf = zeros(nr,nc);
   n   = cellfun('prodofsize',C);
   isn = cellfun('isclass',C,'double') & n == 1;
@@ -221,9 +244,10 @@ function [S,txt] = sheetCells(C,O,M)
     if ~isnan(x), num(itex(j)) = x; kind(itex(j)) = 1; elseif isempty(T{itex(j)}), kind(itex(j)) = 0; end
   end
 
-  % base colors: alternating rows (white and 5% gray), header and fixed
-  % columns (bold and 10% gray)
-  hdr  = O.header && nr > 0 && nc > 0; names = {};
+  % base colors: alternating rows (white and 5% gray), header rows (bold
+  % and 15% gray), and fixed columns (bold and 10% gray), where hdr is the
+  % number of header rows (with the group header)
+  hdr  = (O.header && nr > 0 && nc > 0) * (1 + ngh); names = {};
   nfix = max(0,min(nc,round(double(O.fixcols))));
   sbc  = repmat({''},nr,1);                                       % cell color of the rows
   if O.stripes, sbc(1+hdr+1:2:nr) = {'F2F2F2'}; end
@@ -235,8 +259,8 @@ function [S,txt] = sheetCells(C,O,M)
     xf(1+hdr:nr,1:nfix) = styleIndex(M,cellFormat('bf',1,'bc','E6E6E6'));
   end
   if hdr
-    xf(1,:) = styleIndex(M,cellFormat('bf',1,'bc','E6E6E6'));
-    names = T(1,:); names(kind(1,:) ~= 2) = {''};
+    xf(1:hdr,:) = styleIndex(M,cellFormat('bf',1,'bc','D9D9D9'));
+    names = T(hdr,:); names(kind(hdr,:) ~= 2) = {''};
   end
 
   % colors of the numeric columns
@@ -329,17 +353,18 @@ function [S,txt] = sheetCells(C,O,M)
   % column widths (characters)
   w = zeros(1,nc);
   for k = 1:nc
-    t  = cellfun('prodofsize',T(kind(:,k) == 2,k));
+    t  = cellfun('prodofsize',T(kind(:,k) == 2 & (1:nr)' > ngh,k)); % (without the group labels)
     x  = num(kind(:,k) == 1,k);
     if ~isempty(x), x = numel(sprintf('%.6g',max(abs(x)))) + any(x < 0) + 1; end
     w(k) = max([6; t(:)*1.1; x(:)]);
-    if hdr && kind(1,k) == 2, w(k) = max(w(k),numel(T{1,k})*1.2 + 3); end
+    if hdr && kind(hdr,k) == 2, w(k) = max(w(k),numel(T{hdr,k})*1.2 + 3); end
   end
   w = min(60,w + 1);
 
   txt = reshape(T(kind == 2),[],1);
-  S = struct('kind',kind,'num',num,'sid',zeros(nr,nc),'xf',xf,'width',w,'hdr',hdr,'fixcols',nfix*(nfix < nc),'cf',{cf},'filter','');
-  if hdr, S.filter = sprintf('A1:%s%d',L{max(1,nc)},nr); end
+  S = struct('kind',kind,'num',num,'sid',zeros(nr,nc),'xf',xf,'width',w,'hidden',hid,'hdr',hdr, ...
+    'fixcols',nfix*(nfix < nc),'cf',{cf},'filter','');
+  if hdr, S.filter = sprintf('A%d:%s%d',hdr,L{max(1,nc)},nr); end
 end
 % =========================================================================
 function x = sheetXML(S,si,ns0,rel)
@@ -366,16 +391,18 @@ function x = sheetXML(S,si,ns0,rel)
   end
   if nr*nc > 0, dim = sprintf('A1:%s%d',L{nc},nr); else, dim = 'A1'; end
   sv = sprintf('<sheetView workbookViewId="0"%s>',repmat(' tabSelected="1"',1,si == 1));
-  ys = S.hdr && nr > 1; xs = S.fixcols; % frozen header and first columns
+  ys = S.hdr * (nr > S.hdr); xs = S.fixcols; % frozen header rows and first columns
   if ys && xs
-    sv = [sv sprintf(['<pane xSplit="%d" ySplit="1" topLeftCell="%s2" activePane="bottomRight" state="frozen"/>' ...
-      '<selection pane="topRight"/><selection pane="bottomLeft"/><selection pane="bottomRight"/>'],xs,L{xs+1})];
+    sv = [sv sprintf(['<pane xSplit="%d" ySplit="%d" topLeftCell="%s%d" activePane="bottomRight" state="frozen"/>' ...
+      '<selection pane="topRight"/><selection pane="bottomLeft"/><selection pane="bottomRight"/>'],xs,ys,L{xs+1},ys+1)];
   elseif ys
-    sv = [sv '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft"/>'];
+    sv = [sv sprintf('<pane ySplit="%d" topLeftCell="A%d" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft"/>',ys,ys+1)];
   elseif xs
     sv = [sv sprintf('<pane xSplit="%d" topLeftCell="%s1" activePane="topRight" state="frozen"/><selection pane="topRight"/>',xs,L{xs+1})];
   end
-  cols = sprintf('<col min="%d" max="%d" width="%0.1f" customWidth="1"/>',[1:nc; 1:nc; S.width]);
+  hid  = repmat({''},1,nc); hid(S.hidden) = {' hidden="1"'};
+  cols = [num2cell(1:nc); num2cell(1:nc); num2cell(S.width); hid];
+  cols = sprintf('<col min="%d" max="%d" width="%0.1f" customWidth="1"%s/>',cols{:});
   if ~isempty(cols), cols = ['<cols>' cols '</cols>']; end
   flt = ''; if ~isempty(S.filter), flt = sprintf('<autoFilter ref="%s"/>',S.filter); end
   x = ['<worksheet ' ns0 ' xmlns:r="' rel '"><dimension ref="' dim '"/><sheetViews>' sv '</sheetView></sheetViews>' ...
@@ -557,6 +584,14 @@ function h = rgbHex(c)
   h = sprintf('%02X%02X%02X',round(255*min(1,max(0,c(1:3)))));
 end
 % =========================================================================
+function k = colIndex(c,names,nc)
+%colIndex. Column numbers of the columns c (names of the header names or
+%  numbers, columns that do not exist are ignored) of a table with nc columns.
+  if isempty(c), k = []; return; end
+  if iscellstr(c) || ischar(c), k = find(ismember(names,cellstr(c))); else, k = c(c >= 1 & c <= nc); end %#ok<ISCLSTR>
+  k = reshape(k,1,[]);
+end
+% =========================================================================
 function L = colNames(n)
 %colNames. Column names A, B, ..., Z, AA, ... of the columns 1:n.
   L = cell(1,n);
@@ -629,6 +664,7 @@ function [C,names] = readXLS(P,sheet)
 
   % cells of the sheet
   x    = readPart(Psh);
+  x    = regexprep(x,{'<row(\s[^>]*?)/>','<c(\s[^>]*?)/>'},{'<row$1></row>','<c$1></c>'}); % (empty rows and cells)
   rows = regexp(x,'<row(?<a>[^>]*)>(?<b>.*?)</row>','names');
   rnum = str2double(regexp({rows.a},'(?<=\sr=")\d+','match','once'));
   for ri = find(isnan(rnum)), if ri == 1, rnum(ri) = 1; else, rnum(ri) = rnum(ri-1) + 1; end, end
